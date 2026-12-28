@@ -15,7 +15,21 @@ jobs:
     name: Build Linux (x86_64)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 repo)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          echo "::add-mask::${AUTH}"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
+            fetch --depth=1 --no-tags origin "${REF}"
+          git checkout --detach FETCH_HEAD
 
       - name: Install system dependencies
         run: |
@@ -50,7 +64,21 @@ jobs:
     name: Build Windows (x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 repo)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          echo "::add-mask::${AUTH}"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
+            fetch --depth=1 --no-tags origin "${REF}"
+          git checkout --detach FETCH_HEAD
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -77,7 +105,21 @@ jobs:
     name: Build macOS (Universal)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 repo)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          echo "::add-mask::${AUTH}"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
+            fetch --depth=1 --no-tags origin "${REF}"
+          git checkout --detach FETCH_HEAD
 
       - uses: dtolnay/rust-toolchain@stable
         with:
