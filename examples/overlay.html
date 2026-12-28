@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Now Playing Overlay</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 420px;
+      height: 136px;
+      background: transparent;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: #f4f4f6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      width: 420px;
+      height: 136px;
+      padding: 14px;
+      border-radius: 14px;
+      background: rgba(18, 18, 24, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 280ms ease, transform 280ms ease;
+    }
+
+    .card.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .art-wrap {
+      position: relative;
+      width: 108px;
+      height: 108px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .art-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+
+    .art-img.loaded {
+      display: block;
+    }
+
+    .art-fallback {
+      width: 44px;
+      height: 44px;
+      object-fit: contain;
+      filter: brightness(0) invert(1);
+      opacity: 0.5;
+    }
+
+    .art-img.loaded + .art-fallback {
+      display: none;
+    }
+
+    .meta {
+      min-width: 0;
+      flex: 1;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      color: rgba(244, 244, 246, 0.92);
+    }
+
+    .status-badge.paused {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.06);
+      color: rgba(244, 244, 246, 0.58);
+    }
+
+    .player-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: rgba(244, 244, 246, 0.85);
+    }
+
+    .player-badge.is-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .player-badge.is-icon svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+    }
+
+    .player-badge.is-text {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: rgba(244, 244, 246, 0.65);
+      background: rgba(255, 255, 255, 0.06);
+      padding: 2px 7px;
+      border-radius: 999px;
+      max-width: 140px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .player-badge:empty {
+      display: none;
+    }
+
+    .track-info {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .title {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .artist {
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.25;
+      color: rgba(244, 244, 246, 0.80);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .artist:empty {
+      display: none;
+    }
+
+    .album {
+      font-size: 11px;
+      font-weight: 400;
+      line-height: 1.25;
+      color: rgba(244, 244, 246, 0.56);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .album:empty {
+      display: none;
+    }
+
+    .progress-section {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 0%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #7c5cff, #38bdf8);
+      transition: width 250ms linear;
+    }
+
+    .time-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+      color: rgba(244, 244, 246, 0.62);
+    }
+  </style>
+</head>
+<body>
+  <div id="card" class="card" aria-live="polite">
+    <div class="art-wrap">
+      <img id="art" class="art-img" alt="Album art" />
+      <!-- Play icon source: https://www.svgrepo.com/svg/541509/play/ (SVG Repo License) -->
+      <img class="art-fallback" src="play.svg" alt="" aria-hidden="true" />
+    </div>
+
+    <div class="meta">
+      <div class="top-row">
+        <div id="status-badge" class="status-badge">
+          <span id="status">Playing</span>
+        </div>
+        <div id="player" class="player-badge"></div>
+      </div>
+
+      <div class="track-info">
+        <div id="title" class="title"></div>
+        <div id="artist" class="artist"></div>
+        <div id="album" class="album"></div>
+      </div>
+
+      <div class="progress-section">
+        <div class="progress-track">
+          <div id="progress" class="progress-fill"></div>
+        </div>
+        <div class="time-row">
+          <span id="position">0:00</span>
+          <span id="length">0:00</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const API_BASE = window.location.protocol.startsWith("http")
+        ? window.location.origin
+        : "http://127.0.0.1:8080";
+      const ENDPOINT = API_BASE + "/api/now-playing";
+      const DEFAULT_INTERVAL_MS = 1000;
+
+      const cardEl = document.getElementById("card");
+      const artEl = document.getElementById("art");
+      const statusBadgeEl = document.getElementById("status-badge");
+      const statusEl = document.getElementById("status");
+      const playerEl = document.getElementById("player");
+      const titleEl = document.getElementById("title");
+      const artistEl = document.getElementById("artist");
+      const albumEl = document.getElementById("album");
+      const progressEl = document.getElementById("progress");
+      const positionEl = document.getElementById("position");
+      const lengthEl = document.getElementById("length");
+
+      let currentArtSrc = "";
+      let currentPlayerKey = null;
+
+      const BROWSER_KEYS = [
+        "brave",
+        "firefox",
+        "chrome",
+        "chromium",
+        "edge",
+        "msedge",
+        "vivaldi",
+        "opera",
+        "safari",
+        "zen",
+        "librewolf",
+        "floorp",
+        "waterfox",
+        "arc",
+        "epiphany",
+        "midori"
+      ];
+
+      // Hardcoded inline SVG icons for recognized applications/browsers.
+      const PLAYER_ICONS = [
+        {
+          match: ["spotify"],
+          svg: '<svg viewBox="0 0 24 24" fill="#1DB954" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.6 14.4a.75.75 0 0 1-1.03.25c-2.82-1.72-6.37-2.11-10.56-1.15a.75.75 0 1 1-.33-1.46c4.58-1.05 8.51-.6 11.67 1.33a.75.75 0 0 1 .25 1.03zm1.23-2.73a.94.94 0 0 1-1.29.31c-3.23-1.99-8.15-2.56-11.97-1.4a.94.94 0 1 1-.55-1.8c4.36-1.32 9.79-.68 13.5 1.6.44.27.58.85.31 1.29zm.11-2.84c-3.87-2.3-10.26-2.51-13.96-1.39a1.12 1.12 0 1 1-.65-2.15c4.25-1.29 11.31-1.04 15.77 1.61a1.12 1.12 0 0 1-1.16 1.93z"/></svg>'
+        },
+        {
+          match: ["youtube"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FF0000" aria-hidden="true"><path d="M21.6 7.2a2.75 2.75 0 0 0-1.94-1.95C17.95 4.8 12 4.8 12 4.8s-5.95 0-7.66.45A2.75 2.75 0 0 0 2.4 7.2 28.6 28.6 0 0 0 1.95 12c0 1.64.15 3.25.45 4.8a2.75 2.75 0 0 0 1.94 1.95c1.71.45 7.66.45 7.66.45s5.95 0 7.66-.45a2.75 2.75 0 0 0 1.94-1.95c.3-1.55.45-3.16.45-4.8s-.15-3.25-.45-4.8zM10 15.2V8.8l5.5 3.2-5.5 3.2z"/></svg>'
+        },
+        {
+          match: ["twitch"],
+          svg: '<svg viewBox="0 0 24 24" fill="#9146FF" aria-hidden="true"><path d="M4.3 3L3 6.4V19h4.5v2.5l2.5-2.5h3.8L20 12.8V3H4.3zm14.2 9.1l-2.8 2.8h-4.4l-2.4 2.4v-2.4H5.5V4.8h13v7.3zM15 7.5h1.8v4.8H15V7.5zm-4.5 0h1.8v4.8h-1.8V7.5z"/></svg>'
+        },
+        {
+          match: ["soundcloud"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FF5500" aria-hidden="true"><path d="M11.5 6.5a4.5 4.5 0 0 1 4.42 3.65A3.25 3.25 0 0 1 19 16.5H7.25a2.75 2.75 0 0 1-.42-5.47A4.5 4.5 0 0 1 11.5 6.5zM2.5 12.5h1.2v3.8H2.5v-3.8zm2.2-1.2h1.2v5H4.7v-5z"/></svg>'
+        },
+        {
+          match: ["vlc"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FF8800" aria-hidden="true"><path d="M12 2.5c-.6 0-1.1.35-1.32.9L6.1 16H4.5a1 1 0 0 0-.96.72l-.5 1.75A1 1 0 0 0 4 19.75h16a1 1 0 0 0 .96-1.28l-.5-1.75A1 1 0 0 0 19.5 16h-1.6L13.32 3.4A1.42 1.42 0 0 0 12 2.5zm-2.3 9.2h4.6l.85 2.3H8.85l.85-2.3z"/></svg>'
+        },
+        {
+          match: ["brave"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FB542B" aria-hidden="true"><path d="M18.6 5.2L17 3.5h-2.5L12 2 9.5 3.5H7L5.4 5.2 4 9.5l1.3 6.2L12 22l6.7-6.3L20 9.5l-1.4-4.3zM12 18.2l-3.6-3.1-.5-2.6 2.1-1.2 2 1.1 2-1.1 2.1 1.2-.5 2.6-3.6 3.1z"/></svg>'
+        },
+        {
+          match: ["firefox", "librewolf", "floorp", "waterfox", "zen"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FF7139" aria-hidden="true"><path d="M12 2.2a9.8 9.8 0 1 0 9.8 9.8c0-2.6-1-5-2.7-6.8-.4 1.3-1.4 2.1-2.5 2.4.5-1.5.1-3.3-1.2-4.6A9.7 9.7 0 0 0 12 2.2zm0 5.3a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"/></svg>'
+        },
+        {
+          match: ["chrome", "chromium"],
+          svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#60A5FA" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="#60A5FA"/><path d="M12 8.5h8.2M8.97 13.75 4.9 6.7M15.03 13.75 11 20.8"/></svg>'
+        },
+        {
+          match: ["edge", "msedge"],
+          svg: '<svg viewBox="0 0 24 24" fill="#38BDF8" aria-hidden="true"><path d="M19.5 14.2c-.8 2.8-3.4 4.8-6.5 4.8-3.7 0-6.8-3-6.8-6.7 0-2.5 1.4-4.7 3.5-5.8-.7 1.3-.3 3 1 3.7 1.1.6 2.5.4 3.4-.5 1.3-1.2 1.1-3.3-.4-4.4a7.7 7.7 0 0 0-9.6 6.6 7.8 7.8 0 0 0 7.9 8.1c3.5 0 6.5-2.1 7.7-5.2-.1-.3-.1-.5-.2-.6z"/></svg>'
+        },
+        {
+          match: ["safari"],
+          svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><polygon points="15.5,8.5 13.2,13.2 8.5,15.5 10.8,10.8" fill="#38BDF8" stroke="none"/></svg>'
+        },
+        {
+          match: ["vivaldi"],
+          svg: '<svg viewBox="0 0 24 24" fill="#EF3939" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 8.5l3.5 7 3.5-7" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        },
+        {
+          match: ["opera"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FF1B2D" aria-hidden="true"><path d="M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19zm0 15.2c-2.2 0-3.7-2.5-3.7-5.7S9.8 6.3 12 6.3s3.7 2.5 3.7 5.7-1.5 5.7-3.7 5.7z"/></svg>'
+        },
+        {
+          match: ["strawberry"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FB7185" aria-hidden="true"><path d="M12 3.5c-1.5 0-2.5.8-2.5.8s1.2 1.2 2.5 1.2 2.5-1.2 2.5-1.2-1-.8-2.5-.8zm-5 4.2C7 13.5 9.5 20.5 12 20.5s5-7 5-12.8c0-1.7-1.8-2.7-5-2.7S7 6 7 7.7z"/></svg>'
+        },
+        {
+          match: ["music", "apple", "cider"],
+          svg: '<svg viewBox="0 0 24 24" fill="#FA2D48" aria-hidden="true"><path d="M17 3.5v11.1a3.2 3.2 0 1 1-1.8-2.9V7.3l-6.4 1.4v7.9a3.2 3.2 0 1 1-1.8-2.9V6.2c0-.7.5-1.3 1.2-1.5l7.4-1.6c.8-.2 1.4.4 1.4 1.4z"/></svg>'
+        },
+        {
+          match: ["mpv", "rhythmbox", "audacious", "foobar", "tidal", "deezer", "amberol", "elisa", "lollypop"],
+          svg: '<svg viewBox="0 0 24 24" fill="#A78BFA" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="#A78BFA" stroke-width="1.8"/><polygon points="10,8.2 16.5,12 10,15.8" fill="#A78BFA"/></svg>'
+        }
+      ];
+
+      artEl.addEventListener("load", () => {
+        artEl.classList.add("loaded");
+      });
+
+      artEl.addEventListener("error", () => {
+        artEl.classList.remove("loaded");
+      });
+
+      function isBrowserPlayer(player) {
+        const lower = String(player || "").toLowerCase();
+        return BROWSER_KEYS.some((k) => lower.includes(k));
+      }
+
+      function inferWebsiteFromTitle(title) {
+        for (const sep of [" - ", " | ", " \u2014 ", " \u00b7 "]) {
+          const idx = title.lastIndexOf(sep);
+          if (idx > 0) {
+            const candidate = title.slice(idx + sep.length).trim();
+            const lower = candidate.toLowerCase();
+            if (
+              candidate &&
+              candidate.length <= 32 &&
+              lower !== "official video" &&
+              lower !== "official audio" &&
+              lower !== "lyrics" &&
+              !/^[\d:]+$/.test(candidate)
+            ) {
+              return candidate;
+            }
+          }
+        }
+        return "";
+      }
+
+      function stripTrailingSite(title, site) {
+        if (!title || !site) return title;
+        const lowerSite = site.toLowerCase();
+        for (const sep of [" - ", " | ", " \u2014 ", " \u00b7 "]) {
+          const suffix = sep + lowerSite;
+          if (title.toLowerCase().endsWith(suffix)) {
+            const stripped = title.slice(0, title.length - suffix.length).trim();
+            if (stripped) return stripped;
+          }
+        }
+        return title;
+      }
+
+      function findPlayerIcon(playerName) {
+        const lower = String(playerName || "").toLowerCase();
+        for (const entry of PLAYER_ICONS) {
+          if (entry.match.some((m) => lower.includes(m))) {
+            return entry.svg;
+          }
+        }
+        return null;
+      }
+
+      function updatePlayerBadge(playerName) {
+        const normalized = String(playerName || "").trim();
+        if (normalized === currentPlayerKey) return;
+        currentPlayerKey = normalized;
+
+        if (!normalized) {
+          playerEl.className = "player-badge";
+          playerEl.textContent = "";
+          playerEl.removeAttribute("title");
+          playerEl.removeAttribute("aria-label");
+          return;
+        }
+
+        const iconSvg = findPlayerIcon(normalized);
+        if (iconSvg) {
+          playerEl.className = "player-badge is-icon";
+          playerEl.innerHTML = iconSvg;
+          playerEl.setAttribute("title", normalized);
+          playerEl.setAttribute("aria-label", normalized);
+        } else {
+          playerEl.className = "player-badge is-text";
+          playerEl.textContent = normalized;
+          playerEl.removeAttribute("title");
+          playerEl.removeAttribute("aria-label");
+        }
+      }
+
+      function resolveArtSrc(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== "string") return "";
+        if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+          return rawUrl;
+        }
+        if (rawUrl.startsWith("/")) {
+          return API_BASE + rawUrl;
+        }
+        return "";
+      }
+
+      function formatTime(seconds) {
+        const total = Number(seconds);
+        if (!Number.isFinite(total) || total < 0) return "0:00";
+        const whole = Math.floor(total);
+        const hours = Math.floor(whole / 3600);
+        const mins = Math.floor((whole % 3600) / 60);
+        const secs = whole % 60;
+        const pad2 = (n) => String(n).padStart(2, "0");
+        if (hours > 0) {
+          return `${hours}:${pad2(mins)}:${pad2(secs)}`;
+        }
+        return `${mins}:${pad2(secs)}`;
+      }
+
+      function render(data) {
+        if (!data || data.status === "Stopped") {
+          cardEl.classList.remove("visible");
+          return;
+        }
+
+        const statusText = data.status || "Playing";
+        statusEl.textContent = statusText;
+        statusBadgeEl.classList.toggle("paused", statusText === "Paused");
+
+        const playerName = data.player ? String(data.player) : "";
+        updatePlayerBadge(playerName);
+
+        let displayTitle = data.title ? String(data.title) : "Unknown Title";
+        let displayArtist = data.artist ? String(data.artist).trim() : "";
+
+        if (isBrowserPlayer(playerName)) {
+          if (!displayArtist) {
+            displayArtist = inferWebsiteFromTitle(displayTitle);
+          }
+          if (displayArtist) {
+            displayTitle = stripTrailingSite(displayTitle, displayArtist);
+          }
+        }
+
+        titleEl.textContent = displayTitle;
+        artistEl.textContent = displayArtist;
+        albumEl.textContent = data.album ? String(data.album) : "";
+
+        const pct = Math.max(0, Math.min(100, Number(data.progress) || 0));
+        progressEl.style.width = pct.toFixed(2) + "%";
+        positionEl.textContent = formatTime(data.position);
+        lengthEl.textContent = formatTime(data.length);
+
+        const nextArt = resolveArtSrc(data.artUrl);
+        if (nextArt !== currentArtSrc) {
+          currentArtSrc = nextArt;
+          if (nextArt) {
+            artEl.classList.remove("loaded");
+            artEl.src = nextArt;
+          } else {
+            artEl.classList.remove("loaded");
+            artEl.removeAttribute("src");
+          }
+        }
+
+        cardEl.classList.add("visible");
+      }
+
+      async function poll() {
+        let nextDelay = DEFAULT_INTERVAL_MS;
+        try {
+          const response = await fetch(ENDPOINT, { cache: "no-store" });
+          if (response.ok) {
+            const data = await response.json();
+            render(data);
+            const serverInterval = Number(data.updateInterval);
+            if (Number.isFinite(serverInterval) && serverInterval >= 100) {
+              nextDelay = serverInterval;
+            }
+          } else {
+            cardEl.classList.remove("visible");
+          }
+        } catch (_) {
+          cardEl.classList.remove("visible");
+        } finally {
+          setTimeout(poll, nextDelay);
+        }
+      }
+
+      poll();
+    })();
+  </script>
+</body>
+</html>

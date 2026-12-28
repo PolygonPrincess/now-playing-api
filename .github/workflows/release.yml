@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  LIBOBS_API_VER: "33.0.0"
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release cdylib
+        run: cargo build --release
+
+      - name: Verify exported OBS symbols
+        run: |
+          nm -D target/release/libobs_now_playing_api.so | grep obs_module
+
+      - name: Package plugin archive
+        run: |
+          mkdir -p dist/obs-now-playing-api/data/locale
+          cp target/release/libobs_now_playing_api.so dist/obs-now-playing-api/obs-now-playing-api.so
+          cp data/locale/en-US.ini dist/obs-now-playing-api/data/locale/en-US.ini
+          tar -C dist -czf obs-now-playing-api-linux-x86_64.tar.gz obs-now-playing-api
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-now-playing-api-linux-x86_64
+          path: obs-now-playing-api-linux-x86_64.tar.gz
+
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release cdylib
+        run: cargo build --release
+
+      - name: Package plugin archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/obs-now-playing-api/data/locale | Out-Null
+          Copy-Item target/release/obs_now_playing_api.dll dist/obs-now-playing-api/obs-now-playing-api.dll
+          Copy-Item data/locale/en-US.ini dist/obs-now-playing-api/data/locale/en-US.ini
+          Compress-Archive -Path dist/obs-now-playing-api -DestinationPath obs-now-playing-api-windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-now-playing-api-windows-x64
+          path: obs-now-playing-api-windows-x64.zip
+
+  build-macos:
+    name: Build macOS (Universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build universal binary
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist/obs-now-playing-api.plugin/Contents/MacOS
+          mkdir -p dist/obs-now-playing-api.plugin/Contents/Resources/locale
+          lipo -create \
+            target/aarch64-apple-darwin/release/libobs_now_playing_api.dylib \
+            target/x86_64-apple-darwin/release/libobs_now_playing_api.dylib \
+            -output dist/obs-now-playing-api.plugin/Contents/MacOS/obs-now-playing-api
+
+      - name: Create Info.plist and bundle resources
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION="0.1.0"
+          fi
+          cat > dist/obs-now-playing-api.plugin/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key>
+            <string>obs-now-playing-api</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.obsproject.obs-now-playing-api</string>
+            <key>CFBundleName</key>
+            <string>obs-now-playing-api</string>
+            <key>CFBundlePackageType</key>
+            <string>BNDL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+          </dict>
+          </plist>
+          EOF
+          cp data/locale/en-US.ini dist/obs-now-playing-api.plugin/Contents/Resources/locale/en-US.ini
+          codesign --force --deep --sign - dist/obs-now-playing-api.plugin
+          tar -C dist -czf obs-now-playing-api-macos-universal.tar.gz obs-now-playing-api.plugin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-now-playing-api-macos-universal
+          path: obs-now-playing-api-macos-universal.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
