@@ -15,6 +15,7 @@ use tower_http::cors::CorsLayer;
 
 const OVERLAY_HTML: &str = include_str!("../examples/overlay.html");
 const PLAY_SVG: &str = include_str!("../examples/play.svg");
+const MAX_ART_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -120,6 +121,27 @@ fn not_found_json(message: &str) -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "error": message }))).into_response()
 }
 
+async fn serve_art_file(path: &FsPath, max_bytes: u64) -> Response {
+    let Ok(meta) = tokio::fs::metadata(path).await else {
+        return not_found_json("Album art not found");
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+        return not_found_json("Album art not found");
+    }
+
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return not_found_json("Album art not found");
+    };
+    if bytes.is_empty() || (bytes.len() as u64) > max_bytes {
+        return not_found_json("Album art not found");
+    }
+
+    let Some(mime) = sniff_image_mime(&bytes).or_else(|| content_type_from_path(path)) else {
+        return not_found_json("Album art not found");
+    };
+    build_art_response(bytes, mime)
+}
+
 async fn get_album_art(
     Path(hash): Path<String>,
     State(state): State<AppState>,
@@ -129,16 +151,7 @@ async fn get_album_art(
     };
 
     match cached {
-        CachedArt::FilePath(path) => {
-            let Ok(bytes) = tokio::fs::read(&path).await else {
-                return not_found_json("Album art not found");
-            };
-            let Some(mime) = content_type_from_path(&path).or_else(|| sniff_image_mime(&bytes))
-            else {
-                return not_found_json("Album art not found");
-            };
-            build_art_response(bytes, mime)
-        }
+        CachedArt::FilePath(path) => serve_art_file(&path, MAX_ART_FILE_BYTES).await,
         CachedArt::Bytes { data, content_type } => build_art_response(data, &content_type),
     }
 }
@@ -325,5 +338,50 @@ mod tests {
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         let text = std::str::from_utf8(&body).unwrap();
         assert!(text.contains("<svg"));
+    }
+
+    #[tokio::test]
+    async fn album_art_magic_byte_sniffing_overrides_wrong_extension() {
+        let state = test_state();
+        let dir = tempfile::tempdir().unwrap();
+        let misnamed_path = dir.path().join("cover.png");
+        std::fs::write(&misnamed_path, &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).unwrap();
+
+        let url = state.art_cache.insert_file(misnamed_path);
+        let app = build_router(state);
+
+        let resp = app
+            .oneshot(HttpRequest::builder().uri(&url).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "image/jpeg"
+        );
+    }
+
+    #[tokio::test]
+    async fn album_art_oversized_file_returns_404() {
+        let state = test_state();
+        let dir = tempfile::tempdir().unwrap();
+        let huge_path = dir.path().join("huge.png");
+        let file = std::fs::File::create(&huge_path).unwrap();
+        file.set_len(MAX_ART_FILE_BYTES + 1).unwrap();
+
+        let url = state.art_cache.insert_file(huge_path.clone());
+        let app = build_router(state);
+
+        let resp = app
+            .oneshot(HttpRequest::builder().uri(&url).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Also test serve_art_file with a small custom limit.
+        let small_path = dir.path().join("small.png");
+        std::fs::write(&small_path, &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        let limit_resp = serve_art_file(&small_path, 4).await;
+        assert_eq!(limit_resp.status(), StatusCode::NOT_FOUND);
     }
 }

@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_INTERVAL_SECS: f64 = 1.0;
-const MIN_INTERVAL_SECS: f64 = 0.1;
-const MAX_INTERVAL_SECS: f64 = 60.0;
+pub const MIN_INTERVAL_SECS: f64 = 0.1;
+pub const MAX_INTERVAL_SECS: f64 = 60.0;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -34,9 +35,13 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Returns the default OBS plugin config path:
-    /// `<config_dir>/obs-studio/plugin_config/obs-now-playing-api/config.toml`
+    /// Returns the OBS plugin config path. When running inside OBS Studio, uses
+    /// `obs_module_get_config_path` (which respects Windows Portable Mode and
+    /// Flatpak sandboxes), falling back to `<config_dir>/obs-studio/plugin_config/obs-now-playing-api/config.toml`.
     pub fn config_path() -> Option<PathBuf> {
+        if let Some(path) = crate::obs_ffi::obs_module_config_path(b"config.toml\0") {
+            return Some(path);
+        }
         dirs::config_dir().map(|dir| {
             dir.join("obs-studio")
                 .join("plugin_config")
@@ -87,7 +92,12 @@ impl Config {
 
     pub fn sanitize(&mut self) {
         self.host = self.host.trim().to_string();
-        if self.host.is_empty() {
+        if !is_valid_host(&self.host) {
+            tracing::warn!(
+                host = %self.host,
+                fallback = DEFAULT_HOST,
+                "Invalid host in config; falling back to default"
+            );
             self.host = DEFAULT_HOST.to_string();
         }
         if self.port == 0 {
@@ -143,6 +153,49 @@ impl Config {
     pub fn update_interval_ms(&self) -> u64 {
         (self.poll_duration().as_secs_f64() * 1000.0).round() as u64
     }
+}
+
+pub fn format_bind_address(host: &str, port: u16) -> String {
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn is_valid_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<Ipv6Addr>().is_ok();
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.iter().any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return false;
+    }
+
+    // Reject malformed numeric IPv4-like strings such as "127.0.0.999".
+    if let Some(last) = labels.last() {
+        if last.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+
+    true
 }
 
 #[cfg(test)]
@@ -239,5 +292,43 @@ prefer_dedicated_players = false
         cfg.save_to_path(&path).unwrap();
         let reloaded = Config::load_from_path(&path);
         assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn host_validation_preserves_valid_and_falls_back_on_invalid() {
+        for invalid in [
+            "",
+            "   ",
+            "http://127.0.0.1",
+            "127.0.0.1:8080",
+            "bad host",
+            "127.0.0.999",
+            "-leading.dash",
+        ] {
+            let mut cfg = Config {
+                host: invalid.to_string(),
+                ..Config::default()
+            };
+            cfg.sanitize();
+            assert_eq!(cfg.host, "127.0.0.1", "expected fallback for {invalid:?}");
+        }
+
+        for valid in ["127.0.0.1", "0.0.0.0", "::1", "[::1]", "localhost", "my-host.local"] {
+            let mut cfg = Config {
+                host: valid.to_string(),
+                ..Config::default()
+            };
+            cfg.sanitize();
+            assert_eq!(cfg.host, valid, "expected valid host preserved for {valid:?}");
+        }
+    }
+
+    #[test]
+    fn format_bind_address_handles_ipv4_ipv6_and_hostnames() {
+        assert_eq!(format_bind_address("127.0.0.1", 8080), "127.0.0.1:8080");
+        assert_eq!(format_bind_address("localhost", 8080), "localhost:8080");
+        assert_eq!(format_bind_address("::1", 8080), "[::1]:8080");
+        assert_eq!(format_bind_address("[::1]", 8080), "[::1]:8080");
+        assert_eq!(format_bind_address("::", 9000), "[::]:9000");
     }
 }

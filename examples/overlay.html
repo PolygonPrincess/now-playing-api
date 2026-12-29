@@ -267,9 +267,11 @@
 
   <script>
     (() => {
-      const API_BASE = window.location.protocol.startsWith("http")
-        ? window.location.origin
-        : "http://127.0.0.1:8080";
+      const isObsLocalFile = window.location.hostname === "absolute";
+      const API_BASE =
+        window.location.protocol.startsWith("http") && !isObsLocalFile
+          ? window.location.origin
+          : "http://127.0.0.1:8080";
       const ENDPOINT = API_BASE + "/api/now-playing";
       const DEFAULT_INTERVAL_MS = 1000;
 
@@ -281,6 +283,7 @@
       const titleEl = document.getElementById("title");
       const artistEl = document.getElementById("artist");
       const albumEl = document.getElementById("album");
+      const progressSectionEl = document.querySelector(".progress-section");
       const progressEl = document.getElementById("progress");
       const positionEl = document.getElementById("position");
       const lengthEl = document.getElementById("length");
@@ -288,23 +291,25 @@
       let currentArtSrc = "";
       let currentPlayerKey = null;
 
-      const BROWSER_KEYS = [
-        "brave",
+      const UNAMBIGUOUS_BROWSERS = [
         "firefox",
-        "chrome",
         "chromium",
-        "edge",
-        "msedge",
+        "chrome",
+        "brave",
         "vivaldi",
-        "opera",
         "safari",
-        "zen",
+        "msedge",
         "librewolf",
         "floorp",
         "waterfox",
-        "arc",
         "epiphany",
-        "midori"
+        "midori",
+        "thorium",
+        "qutebrowser",
+        "falkon",
+        "konqueror",
+        "plasma-browser-integration",
+        "plasma browser integration"
       ];
 
       // Hardcoded inline SVG icons for recognized applications/browsers.
@@ -362,7 +367,7 @@
           svg: '<svg viewBox="0 0 24 24" fill="#FB7185" aria-hidden="true"><path d="M12 3.5c-1.5 0-2.5.8-2.5.8s1.2 1.2 2.5 1.2 2.5-1.2 2.5-1.2-1-.8-2.5-.8zm-5 4.2C7 13.5 9.5 20.5 12 20.5s5-7 5-12.8c0-1.7-1.8-2.7-5-2.7S7 6 7 7.7z"/></svg>'
         },
         {
-          match: ["music", "apple", "cider"],
+          exact: ["music", "apple music", "music.app", "cider"],
           svg: '<svg viewBox="0 0 24 24" fill="#FA2D48" aria-hidden="true"><path d="M17 3.5v11.1a3.2 3.2 0 1 1-1.8-2.9V7.3l-6.4 1.4v7.9a3.2 3.2 0 1 1-1.8-2.9V6.2c0-.7.5-1.3 1.2-1.5l7.4-1.6c.8-.2 1.4.4 1.4 1.4z"/></svg>'
         },
         {
@@ -381,7 +386,24 @@
 
       function isBrowserPlayer(player) {
         const lower = String(player || "").toLowerCase();
-        return BROWSER_KEYS.some((k) => lower.includes(k));
+        if (UNAMBIGUOUS_BROWSERS.some((k) => lower.includes(k))) {
+          return true;
+        }
+        const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
+        if (tokens.some((t) => t === "arc" || t === "zen" || t === "edge")) {
+          return true;
+        }
+        if (
+          tokens.includes("opera") &&
+          (tokens[0] === "opera" ||
+            lower.includes("opera browser") ||
+            lower.startsWith("org.mpris.mediaplayer2.") ||
+            lower.startsWith("com.opera") ||
+            lower.includes("operasoftware"))
+        ) {
+          return true;
+        }
+        return false;
       }
 
       function inferWebsiteFromTitle(title) {
@@ -419,9 +441,12 @@
       }
 
       function findPlayerIcon(playerName) {
-        const lower = String(playerName || "").toLowerCase();
+        const lower = String(playerName || "").trim().toLowerCase();
         for (const entry of PLAYER_ICONS) {
-          if (entry.match.some((m) => lower.includes(m))) {
+          if (entry.exact && entry.exact.some((m) => lower === m)) {
+            return entry.svg;
+          }
+          if (entry.match && entry.match.some((m) => lower.includes(m))) {
             return entry.svg;
           }
         }
@@ -509,6 +534,10 @@
         artistEl.textContent = displayArtist;
         albumEl.textContent = data.album ? String(data.album) : "";
 
+        const hasLength = Number(data.length) > 0;
+        if (progressSectionEl) {
+          progressSectionEl.style.display = hasLength ? "" : "none";
+        }
         const pct = Math.max(0, Math.min(100, Number(data.progress) || 0));
         progressEl.style.width = pct.toFixed(2) + "%";
         positionEl.textContent = formatTime(data.position);

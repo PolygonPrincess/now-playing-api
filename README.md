@@ -94,9 +94,9 @@ xattr -cr ~/Library/Application\ Support/obs-studio/plugins/obs-now-playing-api.
 
 The plugin works out of the box with zero configuration.
 
-### In-OBS Settings UI (`Tools/Now Playing API Settings`)
+### In-OBS Settings UI (`Tools → Now Playing API Settings`)
 
-Open **Tools/Now Playing API Settings** in OBS Studio to view the overlay URL, inspect detected media players (with a **Refresh players** button), and edit settings directly. Changes are saved to `config.toml`:
+Open **Tools → Now Playing API Settings** in OBS Studio to view the overlay URL, inspect detected media players (with a **Refresh players** button), and edit settings directly. Changes are saved to `config.toml`:
 
 - **Hot-reloaded immediately:** `interval`, `ignore_browsers`, `prefer_dedicated_players`, `ignored_players`
 - **Requires OBS restart:** `host`, `port`
@@ -105,8 +105,9 @@ Open **Tools/Now Playing API Settings** in OBS Studio to view the overlay URL, i
 
 Settings are persisted at:
 
-- **Linux**: `~/.config/obs-studio/plugin_config/obs-now-playing-api/config.toml`
-- **Windows**: `%APPDATA%\obs-studio\plugin_config\obs-now-playing-api\config.toml`
+- **Linux (Native)**: `~/.config/obs-studio/plugin_config/obs-now-playing-api/config.toml`
+- **Linux (Flatpak)**: `~/.var/app/com.obsproject.Studio/config/obs-studio/plugin_config/obs-now-playing-api/config.toml`
+- **Windows**: `%APPDATA%\obs-studio\plugin_config\obs-now-playing-api\config.toml` (Portable Mode stores `config.toml` inside the portable OBS config directory automatically)
 - **macOS**: `~/Library/Application Support/obs-studio/plugin_config/obs-now-playing-api/config.toml`
 
 ```toml
@@ -199,6 +200,13 @@ To target a specific OBS ABI version (defaults to `pkg-config libobs` on Linux o
 ```bash
 LIBOBS_API_VER=33.0.0 cargo build --release
 ```
+
+---
+
+## Troubleshooting
+
+- **Overlay cannot connect / port conflict / D-Bus issues**: Check **Help → Log Files** in OBS Studio and the status line at the top of **Tools → Now Playing API Settings** for HTTP bind errors (such as port `8080` already in use) or D-Bus/permission warnings.
+- **macOS Music / Spotify not detected**: Grant OBS Studio **Automation** permission for **Music** and/or **Spotify** in **System Settings → Privacy & Security → Automation** when prompted.
 
 ---
 

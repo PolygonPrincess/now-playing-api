@@ -16,6 +16,8 @@ mod macos;
 mod windows;
 
 const MAX_CACHED_ART_ENTRIES: usize = 64;
+pub const HUNDRED_NS_PER_SEC: f64 = 10_000_000.0;
+const UNIX_TO_WINRT_SECS: i64 = 11_644_473_600;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +67,48 @@ pub fn current_unix_timestamp() -> u64 {
         .unwrap_or(0)
 }
 
+pub fn current_winrt_universal_time() -> i64 {
+    let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return 0;
+    };
+    let secs = i64::try_from(dur.as_secs()).unwrap_or(0);
+    let subsec_ticks = i64::from(dur.subsec_nanos() / 100);
+    secs.saturating_add(UNIX_TO_WINRT_SECS)
+        .saturating_mul(10_000_000)
+        .saturating_add(subsec_ticks)
+}
+
+/// Extrapolates Windows SMTC playback position when `is_playing` is true using
+/// `LastUpdatedTime` (WinRT 100ns ticks since 1601-01-01 UTC) and `playback_rate`.
+pub fn extrapolate_smtc_position(
+    rel_pos: f64,
+    len: f64,
+    is_playing: bool,
+    last_updated_universal: i64,
+    now_universal: i64,
+    playback_rate: Option<f64>,
+) -> f64 {
+    let mut pos = if rel_pos.is_finite() {
+        rel_pos.max(0.0)
+    } else {
+        0.0
+    };
+
+    if is_playing && last_updated_universal > 0 && now_universal > last_updated_universal {
+        let rate = playback_rate
+            .filter(|r| r.is_finite() && *r >= 0.0)
+            .unwrap_or(1.0);
+        let elapsed_ticks = now_universal.saturating_sub(last_updated_universal) as f64;
+        pos += (elapsed_ticks / HUNDRED_NS_PER_SEC) * rate;
+    }
+
+    if len.is_finite() && len > 0.0 {
+        pos.clamp(0.0, len)
+    } else {
+        pos.max(0.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CachedArt {
     FilePath(PathBuf),
@@ -94,7 +138,18 @@ impl ArtworkCache {
     }
 
     pub fn insert_file(&self, path: PathBuf) -> String {
-        let hash = Self::md5_hex(path.to_string_lossy().as_bytes());
+        let mut hasher = Md5::new();
+        hasher.update(path.to_string_lossy().as_bytes());
+        if let Ok(meta) = std::fs::metadata(&path) {
+            hasher.update(b"\0");
+            hasher.update(meta.len().to_le_bytes());
+            if let Ok(mtime) = meta.modified() {
+                let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
+                hasher.update(dur.as_secs().to_le_bytes());
+                hasher.update(dur.subsec_nanos().to_le_bytes());
+            }
+        }
+        let hash = hex::encode(hasher.finalize());
         self.insert_entry(hash.clone(), CachedArt::FilePath(path));
         format!("/album-art/{hash}")
     }
@@ -105,9 +160,21 @@ impl ArtworkCache {
         format!("/album-art/{hash}")
     }
 
+    fn touch_order(order: &mut VecDeque<String>, hash: &str) {
+        if order.back().is_some_and(|back| back == hash) {
+            return;
+        }
+        if let Some(pos) = order.iter().position(|existing| existing == hash) {
+            order.remove(pos);
+        }
+        order.push_back(hash.to_string());
+    }
+
     fn insert_entry(&self, hash: String, art: CachedArt) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if guard.entries.contains_key(&hash) {
+            Self::touch_order(&mut guard.order, &hash);
+            guard.entries.insert(hash, art);
             return;
         }
         if guard.order.len() >= MAX_CACHED_ART_ENTRIES {
@@ -119,9 +186,16 @@ impl ArtworkCache {
         guard.entries.insert(hash, art);
     }
 
-    pub fn get(&self, hash: &str) -> Option<CachedArt> {
+    pub fn contains(&self, hash: &str) -> bool {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        guard.entries.get(hash).cloned()
+        guard.entries.contains_key(hash)
+    }
+
+    pub fn get(&self, hash: &str) -> Option<CachedArt> {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let art = guard.entries.get(hash)?.clone();
+        Self::touch_order(&mut guard.order, hash);
+        Some(art)
     }
 }
 
@@ -180,29 +254,50 @@ pub fn is_player_ignored(
 /// Returns true if `player` appears to be a web browser (case-insensitive).
 pub fn is_browser_player(player: &str) -> bool {
     let lower = player.to_lowercase();
-    const BROWSERS: &[&str] = &[
-        "brave",
+    const UNAMBIGUOUS_BROWSERS: &[&str] = &[
         "firefox",
-        "chrome",
         "chromium",
-        "edge",
-        "msedge",
+        "chrome",
+        "brave",
         "vivaldi",
-        "opera",
         "safari",
-        "zen",
+        "msedge",
         "librewolf",
         "floorp",
         "waterfox",
-        "arc",
         "epiphany",
         "midori",
         "thorium",
         "qutebrowser",
         "falkon",
         "konqueror",
+        "plasma-browser-integration",
+        "plasma browser integration",
     ];
-    BROWSERS.iter().any(|b| lower.contains(b))
+    if UNAMBIGUOUS_BROWSERS.iter().any(|b| lower.contains(b)) {
+        return true;
+    }
+
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if tokens.iter().any(|t| matches!(*t, "arc" | "zen" | "edge")) {
+        return true;
+    }
+
+    if tokens.contains(&"opera")
+        && (tokens.first() == Some(&"opera")
+            || lower.contains("opera browser")
+            || lower.starts_with("org.mpris.mediaplayer2.")
+            || lower.starts_with("com.opera")
+            || lower.contains("operasoftware"))
+    {
+        return true;
+    }
+
+    false
 }
 
 /// Classifies whether a player is a web browser without misclassifying Electron
@@ -914,6 +1009,174 @@ mod tests {
         assert_eq!(
             formatted,
             "• strawberry — Playing [active]\n• firefox — Paused [browser, ignored]"
+        );
+    }
+
+    #[test]
+    fn artwork_cache_reuses_different_hash_when_temp_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("cover.png");
+        std::fs::write(&file_path, b"first-image-bytes").unwrap();
+
+        let cache = ArtworkCache::new();
+        let url1 = cache.insert_file(file_path.clone());
+
+        std::fs::write(&file_path, b"second-image-bytes-longer").unwrap();
+        let url2 = cache.insert_file(file_path);
+
+        assert_ne!(url1, url2);
+    }
+
+    #[test]
+    fn artwork_cache_eviction_is_true_lru() {
+        let cache = ArtworkCache::new();
+        let mut urls = Vec::new();
+        for i in 0..MAX_CACHED_ART_ENTRIES {
+            let url = cache.insert_bytes(vec![i as u8; 4], "image/png".to_string());
+            urls.push(url);
+        }
+
+        let first_hash = urls[0].strip_prefix("/album-art/").unwrap();
+        let second_hash = urls[1].strip_prefix("/album-art/").unwrap();
+
+        // Touch the oldest entry so the second entry becomes the LRU victim.
+        assert!(cache.get(first_hash).is_some());
+
+        // Insert 64 newer entries? Actually inserting 1 newer entry evicts `second_hash`
+        // while keeping `first_hash` alive, and we can also insert 63 more to verify
+        // `first_hash` survives if re-accessed.
+        cache.insert_bytes(vec![200u8; 4], "image/png".to_string());
+        assert!(cache.contains(first_hash));
+        assert!(!cache.contains(second_hash));
+
+        // Re-touch first_hash and insert 63 more entries (total 64 newer insertions).
+        assert!(cache.get(first_hash).is_some());
+        for i in 1..64 {
+            cache.insert_bytes(vec![201u8, i as u8, 0, 0], "image/png".to_string());
+        }
+        assert!(cache.contains(first_hash));
+    }
+
+    #[test]
+    fn browser_token_matching_avoids_false_positives() {
+        for non_browser in [
+            "Metropolitan Opera",
+            "Citizen Player",
+            "Search Music",
+            "Knowledge Radio",
+            "Cider",
+            "Spotify",
+        ] {
+            assert!(
+                !is_browser_player(non_browser),
+                "expected {non_browser:?} not to match as browser"
+            );
+        }
+
+        for browser in [
+            "Opera",
+            "Opera GX",
+            "Zen Browser",
+            "Microsoft Edge",
+            "Arc",
+            "Plasma Browser Integration",
+            "Brave Origin",
+            "org.mpris.MediaPlayer2.opera.instance1",
+        ] {
+            assert!(
+                is_browser_player(browser),
+                "expected {browser:?} to match as browser"
+            );
+        }
+
+        assert!(!is_browser_identity(
+            "Cider",
+            "org.mpris.MediaPlayer2.chromium.instance1234"
+        ));
+        assert!(!is_browser_identity(
+            "Spotify",
+            "org.mpris.MediaPlayer2.chromium.instance99"
+        ));
+    }
+
+    #[test]
+    fn extrapolate_smtc_position_handles_playing_paused_rates_and_bounds() {
+        let last_updated: i64 = 133_000_000_000_000_000;
+        let five_secs_later = last_updated + 50_000_000;
+
+        // Playing at 1.0x advances by 5s.
+        let pos = extrapolate_smtc_position(10.0, 100.0, true, last_updated, five_secs_later, None);
+        assert!((pos - 15.0).abs() < 1e-6);
+
+        // Playing at 1.5x advances by 7.5s.
+        let pos_fast = extrapolate_smtc_position(
+            10.0,
+            100.0,
+            true,
+            last_updated,
+            five_secs_later,
+            Some(1.5),
+        );
+        assert!((pos_fast - 17.5).abs() < 1e-6);
+
+        // Clamps to track length.
+        let pos_clamped = extrapolate_smtc_position(
+            98.0,
+            100.0,
+            true,
+            last_updated,
+            five_secs_later,
+            Some(1.0),
+        );
+        assert!((pos_clamped - 100.0).abs() < 1e-6);
+
+        // Paused does not advance.
+        let pos_paused = extrapolate_smtc_position(
+            10.0,
+            100.0,
+            false,
+            last_updated,
+            five_secs_later,
+            Some(1.0),
+        );
+        assert!((pos_paused - 10.0).abs() < 1e-6);
+
+        // Zero or future LastUpdatedTime does not advance.
+        assert!(
+            (extrapolate_smtc_position(10.0, 100.0, true, 0, five_secs_later, None) - 10.0).abs()
+                < 1e-6
+        );
+        assert!(
+            (extrapolate_smtc_position(10.0, 100.0, true, five_secs_later, last_updated, None)
+                - 10.0)
+                .abs()
+                < 1e-6
+        );
+
+        // Negative / NaN playback rate falls back safely to 1.0.
+        assert!(
+            (extrapolate_smtc_position(
+                10.0,
+                100.0,
+                true,
+                last_updated,
+                five_secs_later,
+                Some(-2.0)
+            ) - 15.0)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (extrapolate_smtc_position(
+                10.0,
+                100.0,
+                true,
+                last_updated,
+                five_secs_later,
+                Some(f64::NAN)
+            ) - 15.0)
+                .abs()
+                < 1e-6
         );
     }
 }
