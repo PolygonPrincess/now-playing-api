@@ -199,8 +199,16 @@ Serves the built-in example overlay HTML (`text/html; charset=utf-8`) and its fa
 
 ## Using the Example Overlay
 
-1. In OBS Studio, add a **Browser** source.
-2. Leave **Local file** unchecked and set **URL** to `http://127.0.0.1:8080/overlay` (adjust host/port if customized in **Tools → Now Playing API Settings**).
+### One-Click Setup (Recommended)
+
+1. In OBS Studio, open **Tools → Now Playing API Settings**.
+2. Click **Add / Update Browser Source in Current Scene** to automatically create `"Now Playing Overlay"` (`420×136`) pointing to your live overlay URL in the active scene.
+3. If you change **HTTP host** or **HTTP port** later, click **Add / Update Browser Source in Current Scene** again to update the existing `"Now Playing Overlay"` source URL in place without creating duplicates.
+
+### Manual Setup
+
+1. Open **Tools → Now Playing API Settings** and click **Copy Overlay URL** (or select and copy the **Overlay URL (420x136)** text box directly).
+2. In OBS Studio, add a **Browser** source, leave **Local file** unchecked, and paste the URL (default `http://127.0.0.1:8080/overlay`).
 3. Set **Width** to `420` and **Height** to `136`.
 
 ### Overlay URL Query Parameters

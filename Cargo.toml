@@ -1,6 +1,6 @@
 [package]
 name = "obs-now-playing-api"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Cross-platform, player-agnostic native Rust OBS Studio plugin exposing current track metadata and album art over HTTP"
@@ -28,6 +28,7 @@ hex = "0.4"
 url = "2"
 percent-encoding = "2"
 dirs = "6"
+arboard = { version = "3", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

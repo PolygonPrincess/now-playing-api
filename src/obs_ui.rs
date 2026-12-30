@@ -1,6 +1,7 @@
+use crate::clipboard;
 use crate::config::{format_bind_address, Config, MAX_INTERVAL_SECS, MIN_INTERVAL_SECS};
 use crate::media::{format_detected_players, DetectedPlayer};
-use crate::obs_ffi::load_fn;
+use crate::obs_ffi::{create_or_update_browser_source, load_fn, BrowserSourceResult};
 use crate::ServerStatus;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
@@ -14,6 +15,7 @@ const OBS_PROPERTIES_DEFER_UPDATE: u32 = 1 << 0;
 const OBS_TEXT_DEFAULT: u32 = 0;
 const OBS_TEXT_INFO: u32 = 3;
 const OBS_TEXT_INFO_NORMAL: u32 = 0;
+const OBS_TEXT_INFO_WARNING: u32 = 1;
 const OBS_TEXT_INFO_ERROR: u32 = 2;
 const OBS_EDITABLE_LIST_TYPE_STRINGS: u32 = 0;
 
@@ -21,7 +23,15 @@ const SOURCE_ID: &[u8] = b"obs_now_playing_api_settings\0";
 const SOURCE_NAME: &[u8] = b"Now Playing API Settings\0";
 const MENU_ITEM_NAME: &[u8] = b"Now Playing API Settings\0";
 
+const DEFAULT_BROWSER_SOURCE_NAME: &str = "Now Playing Overlay";
+const DEFAULT_OVERLAY_WIDTH: i64 = 420;
+const DEFAULT_OVERLAY_HEIGHT: i64 = 136;
+
 const PROP_OVERLAY_URL: &[u8] = b"overlay_url\0";
+const PROP_OVERLAY_URL_COPY: &[u8] = b"overlay_url_copy\0";
+const PROP_COPY_URL_BTN: &[u8] = b"copy_overlay_url\0";
+const PROP_ADD_BROWSER_SOURCE_BTN: &[u8] = b"add_browser_source\0";
+const PROP_QUICK_SETUP_STATUS: &[u8] = b"quick_setup_status\0";
 const PROP_DETECTED_PLAYERS: &[u8] = b"detected_players\0";
 const PROP_REFRESH_PLAYERS: &[u8] = b"refresh_players\0";
 const PROP_IGNORE_BROWSERS: &[u8] = b"ignore_browsers\0";
@@ -54,6 +64,7 @@ type ObsSourceCreatePrivateFn =
     unsafe extern "C" fn(*const c_char, *const c_char, *mut c_void) -> *mut c_void;
 type ObsSourceReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ObsSourceUpdatePropertiesFn = unsafe extern "C" fn(*mut c_void);
+type ObsSourceGetSettingsFn = unsafe extern "C" fn(*const c_void) -> *mut c_void;
 
 type ObsFrontendCb = unsafe extern "C" fn(*mut c_void);
 type ObsFrontendAddToolsMenuItemFn =
@@ -116,6 +127,7 @@ struct ObsApi {
     obs_source_create_private: ObsSourceCreatePrivateFn,
     obs_source_release: ObsSourceReleaseFn,
     obs_source_update_properties: Option<ObsSourceUpdatePropertiesFn>,
+    obs_source_get_settings: Option<ObsSourceGetSettingsFn>,
     obs_frontend_add_tools_menu_item: ObsFrontendAddToolsMenuItemFn,
     obs_frontend_open_source_properties: ObsFrontendOpenSourcePropertiesFn,
     obs_properties_create: ObsPropertiesCreateFn,
@@ -128,6 +140,7 @@ struct ObsApi {
     obs_properties_add_button2: ObsPropertiesAddButton2Fn,
     obs_properties_add_editable_list: ObsPropertiesAddEditableListFn,
     obs_property_set_description: ObsPropertySetDescriptionFn,
+    obs_property_set_long_description: Option<ObsPropertySetDescriptionFn>,
     obs_property_text_set_info_type: Option<ObsPropertyTextSetInfoTypeFn>,
     obs_property_text_set_info_word_wrap: Option<ObsPropertyTextSetInfoWordWrapFn>,
     obs_data_create: ObsDataCreateFn,
@@ -161,6 +174,7 @@ impl ObsApi {
             obs_source_create_private: load_fn(b"obs_source_create_private\0")?,
             obs_source_release: load_fn(b"obs_source_release\0")?,
             obs_source_update_properties: load_fn(b"obs_source_update_properties\0"),
+            obs_source_get_settings: load_fn(b"obs_source_get_settings\0"),
             obs_frontend_add_tools_menu_item: load_fn(b"obs_frontend_add_tools_menu_item\0")?,
             obs_frontend_open_source_properties: load_fn(
                 b"obs_frontend_open_source_properties\0",
@@ -175,6 +189,7 @@ impl ObsApi {
             obs_properties_add_button2: load_fn(b"obs_properties_add_button2\0")?,
             obs_properties_add_editable_list: load_fn(b"obs_properties_add_editable_list\0")?,
             obs_property_set_description: load_fn(b"obs_property_set_description\0")?,
+            obs_property_set_long_description: load_fn(b"obs_property_set_long_description\0"),
             obs_property_text_set_info_type: load_fn(b"obs_property_text_set_info_type\0"),
             obs_property_text_set_info_word_wrap: load_fn(
                 b"obs_property_text_set_info_word_wrap\0",
@@ -205,11 +220,29 @@ impl ObsApi {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionStatus {
+    pub message: String,
+    pub info_type: u32,
+}
+
+impl Default for ActionStatus {
+    fn default() -> Self {
+        Self {
+            message: format!(
+                "Click \"Add / Update Browser Source\" to create \"{DEFAULT_BROWSER_SOURCE_NAME}\" ({DEFAULT_OVERLAY_WIDTH}x{DEFAULT_OVERLAY_HEIGHT}) in your active scene, or copy the URL above."
+            ),
+            info_type: OBS_TEXT_INFO_NORMAL,
+        }
+    }
+}
+
 pub struct UiSharedContext {
     pub config: Arc<RwLock<Config>>,
     pub detected_players: Arc<RwLock<Vec<DetectedPlayer>>>,
     pub active_bind: Arc<RwLock<(String, u16)>>,
     pub server_status: Arc<RwLock<ServerStatus>>,
+    pub action_status: Arc<RwLock<ActionStatus>>,
     pub refresh_fn: Arc<dyn Fn() + Send + Sync>,
     pub config_changed_fn: Arc<dyn Fn() + Send + Sync>,
     pub rebind_fn: Arc<dyn Fn(String, u16) + Send + Sync>,
@@ -266,6 +299,15 @@ fn formatted_players_text(ctx: &UiSharedContext) -> String {
     format!("Detected Players:\n{}", format_detected_players(&list))
 }
 
+pub(crate) fn build_display_overlay_url(host: &str, port: u16) -> String {
+    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if unbracketed == "0.0.0.0" || unbracketed == "::" {
+        format!("http://127.0.0.1:{port}/overlay")
+    } else {
+        format!("http://{}/overlay", format_bind_address(host, port))
+    }
+}
+
 pub(crate) fn format_server_status_ui(
     active_bind: &(String, u16),
     status: &ServerStatus,
@@ -273,11 +315,7 @@ pub(crate) fn format_server_status_ui(
     let (host, port) = active_bind;
     let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
     let is_wildcard = unbracketed == "0.0.0.0" || unbracketed == "::";
-    let display_url = if is_wildcard {
-        format!("http://127.0.0.1:{port}/overlay")
-    } else {
-        format!("http://{}/overlay", format_bind_address(host, *port))
-    };
+    let display_url = build_display_overlay_url(host, *port);
 
     match status {
         ServerStatus::Listening(bound_addr) => {
@@ -298,6 +336,134 @@ pub(crate) fn format_server_status_ui(
             format!("HTTP server failed to bind to {address}: {error}"),
             OBS_TEXT_INFO_ERROR,
         ),
+    }
+}
+
+pub(crate) fn format_browser_source_result(result: &BrowserSourceResult) -> ActionStatus {
+    match result {
+        BrowserSourceResult::Created {
+            source_name,
+            scene_name,
+            width,
+            height,
+        } => ActionStatus {
+            message: format!(
+                "Created Browser Source \"{source_name}\" ({width}x{height}) in scene \"{scene_name}\"."
+            ),
+            info_type: OBS_TEXT_INFO_NORMAL,
+        },
+        BrowserSourceResult::UpdatedExisting {
+            source_name,
+            scene_name,
+        } => ActionStatus {
+            message: format!(
+                "Updated \"{source_name}\" URL in scene \"{scene_name}\"."
+            ),
+            info_type: OBS_TEXT_INFO_NORMAL,
+        },
+        BrowserSourceResult::UpdatedAndAddedToScene {
+            source_name,
+            scene_name,
+        } => ActionStatus {
+            message: format!(
+                "Updated \"{source_name}\" URL and added it to scene \"{scene_name}\"."
+            ),
+            info_type: OBS_TEXT_INFO_NORMAL,
+        },
+        BrowserSourceResult::BrowserSourceUnavailable => ActionStatus {
+            message: "OBS Browser Source plugin (obs-browser) is not installed in this OBS build. Copy the URL above manually.".to_string(),
+            info_type: OBS_TEXT_INFO_WARNING,
+        },
+        BrowserSourceResult::NoActiveScene => ActionStatus {
+            message: "No active OBS scene was found. Select a scene first, or copy the URL above manually.".to_string(),
+            info_type: OBS_TEXT_INFO_WARNING,
+        },
+        BrowserSourceResult::NameConflict {
+            source_name,
+            existing_id,
+        } => ActionStatus {
+            message: format!(
+                "A non-browser source named \"{source_name}\" (type: {existing_id}) already exists and was left untouched."
+            ),
+            info_type: OBS_TEXT_INFO_WARNING,
+        },
+        BrowserSourceResult::ObsApiUnavailable(reason)
+        | BrowserSourceResult::CreateFailed(reason) => ActionStatus {
+            message: format!("Could not configure Browser Source: {reason}"),
+            info_type: OBS_TEXT_INFO_ERROR,
+        },
+    }
+}
+
+fn current_overlay_url(ctx: &UiSharedContext) -> String {
+    let active_bind = ctx
+        .active_bind
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| {
+            ctx.config
+                .read()
+                .map(|c| (c.host.clone(), c.port))
+                .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080))
+        });
+    build_display_overlay_url(&active_bind.0, active_bind.1)
+}
+
+fn set_action_status(ctx: &UiSharedContext, next: ActionStatus) {
+    if let Ok(mut guard) = ctx.action_status.write() {
+        *guard = next;
+    }
+}
+
+fn current_action_status(ctx: &UiSharedContext) -> ActionStatus {
+    ctx.action_status
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+unsafe fn sync_overlay_url_copy_in_source(
+    api: &ObsApi,
+    source_ptr: *mut c_void,
+    url: &str,
+) {
+    if source_ptr.is_null() {
+        return;
+    }
+    let Some(get_settings) = api.obs_source_get_settings else {
+        return;
+    };
+    let settings = get_settings(source_ptr);
+    if settings.is_null() {
+        return;
+    }
+    let url_c = to_c_string_lossy(url);
+    (api.obs_data_set_string)(
+        settings,
+        PROP_OVERLAY_URL_COPY.as_ptr() as *const c_char,
+        url_c.as_ptr(),
+    );
+    (api.obs_data_release)(settings);
+}
+
+unsafe fn update_quick_setup_status_prop(
+    api: &ObsApi,
+    props: *mut c_void,
+    status: &ActionStatus,
+) {
+    if props.is_null() {
+        return;
+    }
+    let prop_status = (api.obs_properties_get)(
+        props,
+        PROP_QUICK_SETUP_STATUS.as_ptr() as *const c_char,
+    );
+    if !prop_status.is_null() {
+        let msg_c = to_c_string_lossy(&status.message);
+        (api.obs_property_set_description)(prop_status, msg_c.as_ptr());
+        if let Some(set_info_type) = api.obs_property_text_set_info_type {
+            set_info_type(prop_status, status.info_type);
+        }
     }
 }
 
@@ -405,6 +571,14 @@ unsafe extern "C" fn source_get_defaults(settings: *mut c_void) {
 
         let defaults = Config::default();
         let host_c = to_c_string_lossy(&defaults.host);
+        let default_url_c =
+            to_c_string_lossy(&build_display_overlay_url(&defaults.host, defaults.port));
+
+        (api.obs_data_set_default_string)(
+            settings,
+            PROP_OVERLAY_URL_COPY.as_ptr() as *const c_char,
+            default_url_c.as_ptr(),
+        );
 
         (api.obs_data_set_default_bool)(
             settings,
@@ -447,6 +621,73 @@ unsafe extern "C" fn source_get_defaults(settings: *mut c_void) {
             (api.obs_data_array_release)(arr);
         }
     }));
+}
+
+unsafe extern "C" fn on_copy_url_clicked(
+    props: *mut c_void,
+    _property: *mut c_void,
+    cb_data: *mut c_void,
+) -> bool {
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(api) = OBS_API.get() else {
+            return false;
+        };
+        let Some(ctx) = shared_ctx() else {
+            return false;
+        };
+
+        let url = current_overlay_url(&ctx);
+        sync_overlay_url_copy_in_source(api, cb_data, &url);
+
+        let status = match clipboard::copy_text(&url) {
+            Ok(()) => ActionStatus {
+                message: format!(
+                    "Copied {url} to clipboard (recommended Browser Source size: {DEFAULT_OVERLAY_WIDTH}x{DEFAULT_OVERLAY_HEIGHT})."
+                ),
+                info_type: OBS_TEXT_INFO_NORMAL,
+            },
+            Err(err) => ActionStatus {
+                message: err,
+                info_type: OBS_TEXT_INFO_WARNING,
+            },
+        };
+
+        set_action_status(&ctx, status.clone());
+        update_quick_setup_status_prop(api, props, &status);
+        true
+    }))
+    .unwrap_or(false)
+}
+
+unsafe extern "C" fn on_add_browser_source_clicked(
+    props: *mut c_void,
+    _property: *mut c_void,
+    cb_data: *mut c_void,
+) -> bool {
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(api) = OBS_API.get() else {
+            return false;
+        };
+        let Some(ctx) = shared_ctx() else {
+            return false;
+        };
+
+        let url = current_overlay_url(&ctx);
+        sync_overlay_url_copy_in_source(api, cb_data, &url);
+
+        let result = create_or_update_browser_source(
+            DEFAULT_BROWSER_SOURCE_NAME,
+            &url,
+            DEFAULT_OVERLAY_WIDTH,
+            DEFAULT_OVERLAY_HEIGHT,
+        );
+        let status = format_browser_source_result(&result);
+
+        set_action_status(&ctx, status.clone());
+        update_quick_setup_status_prop(api, props, &status);
+        true
+    }))
+    .unwrap_or(false)
 }
 
 unsafe extern "C" fn on_refresh_players_clicked(
@@ -503,16 +744,27 @@ unsafe extern "C" fn source_get_properties(data: *mut c_void) -> *mut c_void {
         }
         (api.obs_properties_set_flags)(props, OBS_PROPERTIES_DEFER_UPDATE);
 
-        let ((overlay_text, overlay_info_type), players_text) = if data.is_null() {
+        let source_ptr = if data.is_null() {
+            ptr::null_mut()
+        } else {
+            (*(data as *const SourceInstance)).source
+        };
+
+        let ((overlay_text, overlay_info_type), players_text, quick_status) = if data.is_null() {
             (
                 (
                     "Overlay URL: http://127.0.0.1:8080/overlay".to_string(),
                     OBS_TEXT_INFO_NORMAL,
                 ),
                 "Detected Players:\nNo media players currently detected.".to_string(),
+                ActionStatus::default(),
             )
         } else if let Some(ctx) = shared_ctx() {
-            (current_server_status_ui(&ctx), formatted_players_text(&ctx))
+            (
+                current_server_status_ui(&ctx),
+                formatted_players_text(&ctx),
+                current_action_status(&ctx),
+            )
         } else {
             (
                 (
@@ -520,6 +772,7 @@ unsafe extern "C" fn source_get_properties(data: *mut c_void) -> *mut c_void {
                     OBS_TEXT_INFO_NORMAL,
                 ),
                 "Detected Players:\nNo media players currently detected.".to_string(),
+                ActionStatus::default(),
             )
         };
 
@@ -536,6 +789,54 @@ unsafe extern "C" fn source_get_properties(data: *mut c_void) -> *mut c_void {
             }
             if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
                 set_wrap(p_overlay, true);
+            }
+        }
+
+        let p_url_copy = (api.obs_properties_add_text)(
+            props,
+            PROP_OVERLAY_URL_COPY.as_ptr() as *const c_char,
+            b"Overlay URL (420x136)\0".as_ptr() as *const c_char,
+            OBS_TEXT_DEFAULT,
+        );
+        if !p_url_copy.is_null() {
+            if let Some(set_long_desc) = api.obs_property_set_long_description {
+                set_long_desc(
+                    p_url_copy,
+                    b"Select and copy this URL for manual Browser Source setup (recommended size: 420x136).\0"
+                        .as_ptr() as *const c_char,
+                );
+            }
+        }
+
+        (api.obs_properties_add_button2)(
+            props,
+            PROP_COPY_URL_BTN.as_ptr() as *const c_char,
+            b"Copy Overlay URL\0".as_ptr() as *const c_char,
+            on_copy_url_clicked,
+            source_ptr,
+        );
+
+        (api.obs_properties_add_button2)(
+            props,
+            PROP_ADD_BROWSER_SOURCE_BTN.as_ptr() as *const c_char,
+            b"Add / Update Browser Source in Current Scene\0".as_ptr() as *const c_char,
+            on_add_browser_source_clicked,
+            source_ptr,
+        );
+
+        let quick_status_c = to_c_string_lossy(&quick_status.message);
+        let p_quick_status = (api.obs_properties_add_text)(
+            props,
+            PROP_QUICK_SETUP_STATUS.as_ptr() as *const c_char,
+            quick_status_c.as_ptr(),
+            OBS_TEXT_INFO,
+        );
+        if !p_quick_status.is_null() {
+            if let Some(set_info_type) = api.obs_property_text_set_info_type {
+                set_info_type(p_quick_status, quick_status.info_type);
+            }
+            if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
+                set_wrap(p_quick_status, true);
             }
         }
 
@@ -709,12 +1010,28 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
 
         if current_bind != (new_cfg.host.clone(), new_cfg.port) || !is_listening {
             (ctx.rebind_fn)(new_cfg.host.clone(), new_cfg.port);
+            let live_url = current_overlay_url(&ctx);
+            let live_url_c = to_c_string_lossy(&live_url);
+            (api.obs_data_set_string)(
+                settings,
+                PROP_OVERLAY_URL_COPY.as_ptr() as *const c_char,
+                live_url_c.as_ptr(),
+            );
             let instance = &*(data as *const SourceInstance);
             if !instance.source.is_null() {
                 if let Some(update_props) = api.obs_source_update_properties {
                     update_props(instance.source);
                 }
             }
+        } else {
+            // Keep PROP_OVERLAY_URL_COPY read-only in effect by snapping back any manual edit.
+            let live_url = current_overlay_url(&ctx);
+            let live_url_c = to_c_string_lossy(&live_url);
+            (api.obs_data_set_string)(
+                settings,
+                PROP_OVERLAY_URL_COPY.as_ptr() as *const c_char,
+                live_url_c.as_ptr(),
+            );
         }
 
         (ctx.config_changed_fn)();
@@ -731,6 +1048,8 @@ unsafe extern "C" fn open_settings_cb(source_ptr: *mut c_void) {
         };
         if let Some(ctx) = shared_ctx() {
             (ctx.refresh_fn)();
+            let live_url = current_overlay_url(&ctx);
+            sync_overlay_url_copy_in_source(api, source_ptr, &live_url);
         }
         if let Some(update_props) = api.obs_source_update_properties {
             update_props(source_ptr);
@@ -746,6 +1065,12 @@ unsafe fn seed_obs_data_from_config(api: &ObsApi, cfg: &Config) -> *mut c_void {
     }
 
     let host_c = to_c_string_lossy(&cfg.host);
+    let url_c = to_c_string_lossy(&build_display_overlay_url(&cfg.host, cfg.port));
+    (api.obs_data_set_string)(
+        data,
+        PROP_OVERLAY_URL_COPY.as_ptr() as *const c_char,
+        url_c.as_ptr(),
+    );
     (api.obs_data_set_bool)(
         data,
         PROP_IGNORE_BROWSERS.as_ptr() as *const c_char,
@@ -870,5 +1195,75 @@ mod tests {
         assert_eq!(kind_err, OBS_TEXT_INFO_ERROR);
         assert!(msg_err.contains("127.0.0.1:8080"));
         assert!(msg_err.contains("Address already in use"));
+    }
+
+    #[test]
+    fn build_display_overlay_url_handles_ipv4_wildcards_ipv6_and_ports() {
+        assert_eq!(
+            build_display_overlay_url("127.0.0.1", 8080),
+            "http://127.0.0.1:8080/overlay"
+        );
+        assert_eq!(
+            build_display_overlay_url("0.0.0.0", 9090),
+            "http://127.0.0.1:9090/overlay"
+        );
+        assert_eq!(
+            build_display_overlay_url("::", 8081),
+            "http://127.0.0.1:8081/overlay"
+        );
+        assert_eq!(
+            build_display_overlay_url("::1", 8080),
+            "http://[::1]:8080/overlay"
+        );
+        assert_eq!(
+            build_display_overlay_url("[::1]", 8123),
+            "http://[::1]:8123/overlay"
+        );
+    }
+
+    #[test]
+    fn format_browser_source_result_covers_all_outcomes() {
+        let created = format_browser_source_result(&BrowserSourceResult::Created {
+            source_name: "Now Playing Overlay".into(),
+            scene_name: "Main Scene".into(),
+            width: 420,
+            height: 136,
+        });
+        assert_eq!(created.info_type, OBS_TEXT_INFO_NORMAL);
+        assert!(created.message.contains("420x136"));
+        assert!(created.message.contains("Main Scene"));
+
+        let updated = format_browser_source_result(&BrowserSourceResult::UpdatedExisting {
+            source_name: "Now Playing Overlay".into(),
+            scene_name: "Main Scene".into(),
+        });
+        assert_eq!(updated.info_type, OBS_TEXT_INFO_NORMAL);
+        assert!(updated.message.contains("Updated"));
+
+        let linked = format_browser_source_result(&BrowserSourceResult::UpdatedAndAddedToScene {
+            source_name: "Now Playing Overlay".into(),
+            scene_name: "BRB".into(),
+        });
+        assert_eq!(linked.info_type, OBS_TEXT_INFO_NORMAL);
+        assert!(linked.message.contains("BRB"));
+
+        let unavail = format_browser_source_result(&BrowserSourceResult::BrowserSourceUnavailable);
+        assert_eq!(unavail.info_type, OBS_TEXT_INFO_WARNING);
+        assert!(unavail.message.contains("obs-browser"));
+
+        let no_scene = format_browser_source_result(&BrowserSourceResult::NoActiveScene);
+        assert_eq!(no_scene.info_type, OBS_TEXT_INFO_WARNING);
+
+        let conflict = format_browser_source_result(&BrowserSourceResult::NameConflict {
+            source_name: "Now Playing Overlay".into(),
+            existing_id: "text_ft2_source".into(),
+        });
+        assert_eq!(conflict.info_type, OBS_TEXT_INFO_WARNING);
+        assert!(conflict.message.contains("text_ft2_source"));
+
+        let api_err = format_browser_source_result(&BrowserSourceResult::ObsApiUnavailable(
+            "Missing symbol".into(),
+        ));
+        assert_eq!(api_err.info_type, OBS_TEXT_INFO_ERROR);
     }
 }
