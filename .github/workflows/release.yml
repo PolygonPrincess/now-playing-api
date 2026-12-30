@@ -5,6 +5,21 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - linux
+          - macos
+      release_tag:
+        description: "Optional tag (e.g. v0.2.1) to publish a GitHub Release from main; leave empty for test builds"
+        type: string
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -13,6 +28,7 @@ env:
 jobs:
   build-linux:
     name: Build Linux (x86_64)
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'linux'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout (SHA-256 repo)
@@ -99,6 +115,7 @@ jobs:
 
   build-windows:
     name: Build Windows (x64)
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'windows'
     runs-on: windows-latest
     steps:
       - name: Checkout (SHA-256 repo)
@@ -129,12 +146,15 @@ jobs:
         id: version
         shell: pwsh
         run: |
+          $tagInput = "${{ inputs.release_tag }}".Trim()
           $ref = "${{ github.ref_name }}"
-          if ($ref -match '^v(.+)$') {
+          if ($tagInput -match '^v?(.+)$' -and $tagInput -ne "") {
+            $ver = $Matches[1]
+          } elseif ($ref -match '^v(.+)$') {
             $ver = $Matches[1]
           } else {
             $cargoLine = Get-Content Cargo.toml | Where-Object { $_ -match '^version\s*=\s*"([^"]+)"' } | Select-Object -First 1
-            $ver = if ($cargoLine -match '"([^"]+)"') { $Matches[1] } else { "0.2.0" }
+            $ver = if ($cargoLine -match '"([^"]+)"') { $Matches[1] } else { "0.2.1" }
           }
           "version=$ver" >> $env:GITHUB_OUTPUT
 
@@ -159,9 +179,12 @@ jobs:
 
           $srcDir = (Resolve-Path "staging/obs-now-playing-api").Path
           $outDir = (Resolve-Path "dist").Path
-          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DSourceDir=$srcDir" "/DOutputDir=$outDir" "installer/windows/obs-now-playing-api.iss"
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DPluginSourceDir=$srcDir" "/DOutputDir=$outDir" "installer/windows/obs-now-playing-api.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path "dist/obs-now-playing-api-windows-x64-installer.exe")) {
+            throw "Expected Windows installer dist/obs-now-playing-api-windows-x64-installer.exe was not created"
           }
 
       - uses: actions/upload-artifact@v4
@@ -173,6 +196,7 @@ jobs:
 
   build-macos:
     name: Build macOS (Universal)
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'macos'
     runs-on: macos-latest
     steps:
       - name: Checkout (SHA-256 repo)
@@ -257,7 +281,15 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      always() &&
+      contains(needs.*.result, 'success') &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && github.ref == 'refs/heads/main')
+      )
     needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     permissions:
@@ -265,25 +297,37 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          pattern: obs-now-playing-api-*
+          path: dist
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
         run: |
-          cd artifacts
-          sha256sum \
-            obs-now-playing-api-linux-x86_64.tar.gz \
-            obs-now-playing-api-linux-x86_64-installer.sh \
-            obs-now-playing-api-linux-x86_64.deb \
-            obs-now-playing-api-windows-x64.zip \
-            obs-now-playing-api-windows-x64-installer.exe \
-            obs-now-playing-api-macos-universal.tar.gz \
-            obs-now-playing-api-macos-universal.pkg \
-            > SHA256SUMS.txt
+          cd dist
+          rm -f SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Prepare release notes
+        id: release_notes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.platforms }}" = "windows" ]; then
+            cat <<'EOF' >> "$GITHUB_OUTPUT"
+          body<<EONOTE
+          > **Windows-only installer hotfix** for `obs-now-playing-api` (fixes the default OBS Studio 33.0+ Windows install path `C:\ProgramData\obs-studio\plugins\obs-now-playing-api`).
+          > Linux and macOS users should continue using [v0.2.0](https://github.com/${{ github.repository }}/releases/tag/v0.2.0).
+
+          EONOTE
+          EOF
+          else
+            echo "body=" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          body: ${{ steps.release_notes.outputs.body }}

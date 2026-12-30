@@ -25,7 +25,7 @@ No Python scripts, no `/proc` polling, no shell wrappers, and no hardcoded media
 ### Recommended Installers
 
 - **Windows (`obs-now-playing-api-windows-x64-installer.exe`)**:
-  Run the Inno Setup wizard. Standard installs target `C:\ProgramData\obs-studio\plugins\obs-now-playing-api`. Portable OBS users can select `<portable-root>\plugins\obs-now-playing-api` on the destination page without elevation.
+  Run the Inno Setup wizard (requires administrator privileges). Standard installs default to `C:\ProgramData\obs-studio\plugins\obs-now-playing-api`. For Windows Portable Mode, extract `obs-now-playing-api-windows-x64.zip` into `<portable-root>\plugins\obs-now-playing-api\` (or point the installer's destination picker to `<portable-root>\plugins`).
   *Note: Because the installer is unsigned, Windows SmartScreen may show a prompt; click **More info → Run anyway**.*
 - **macOS (`obs-now-playing-api-macos-universal.pkg`)**:
   Double-click the `.pkg` to install `obs-now-playing-api.plugin` into `~/Library/Application Support/obs-studio/plugins/` (no root password required).
