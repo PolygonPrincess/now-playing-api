@@ -1,21 +1,32 @@
 use super::{
-    compute_progress, current_unix_timestamp, infer_browser_website, is_browser_identity,
-    should_ignore_player, ArtworkCache, DetectedPlayer, MediaBackend, PlayerCandidate,
-    PlayerSelector, PollResult, TrackInfo,
+    compute_progress, current_unix_timestamp, current_winrt_universal_time,
+    extrapolate_smtc_position, infer_browser_website, is_browser_identity, should_ignore_player,
+    ArtworkCache, DetectedPlayer, MediaBackend, PlayerCandidate, PlayerSelector, PollResult,
+    TrackInfo, HUNDRED_NS_PER_SEC,
 };
 use crate::config::Config;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Storage::Streams::DataReader;
 
 const MAX_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
-const HUNDRED_NS_PER_SEC: f64 = 10_000_000.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedTrackArt {
+    chosen_id: String,
+    title: String,
+    artist: String,
+    album: String,
+    art_url: String,
+}
 
 pub struct WindowsBackend {
     manager: Option<GlobalSystemMediaTransportControlsSessionManager>,
     selector: PlayerSelector,
+    last_art: Option<CachedTrackArt>,
 }
 
 impl WindowsBackend {
@@ -23,6 +34,7 @@ impl WindowsBackend {
         Self {
             manager: None,
             selector: PlayerSelector::new(),
+            last_art: None,
         }
     }
 
@@ -64,12 +76,9 @@ fn sniff_image_content_type(bytes: &[u8]) -> &'static str {
 }
 
 fn read_thumbnail(
-    session: &GlobalSystemMediaTransportControlsSession,
+    props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
     art_cache: &ArtworkCache,
 ) -> String {
-    let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) else {
-        return String::new();
-    };
     let Ok(thumb_ref) = props.Thumbnail() else {
         return String::new();
     };
@@ -134,7 +143,12 @@ impl MediaBackend for WindowsBackend {
 
         let mut detected: Vec<DetectedPlayer> = Vec::new();
         let mut candidates: Vec<
-            PlayerCandidate<(String, String, GlobalSystemMediaTransportControlsSession)>,
+            PlayerCandidate<(
+                String,
+                String,
+                GlobalSystemMediaTransportControlsSession,
+                Option<f64>,
+            )>,
         > = Vec::new();
 
         for session in sessions {
@@ -146,17 +160,23 @@ impl MediaBackend for WindowsBackend {
             let ignored = should_ignore_player(&normalized, &raw_id, config);
             let is_browser = is_browser_identity(&normalized, &raw_id);
 
-            let (status_str, is_playing_opt) = match session
-                .GetPlaybackInfo()
-                .and_then(|info| info.PlaybackStatus())
+            let playback_info = session.GetPlaybackInfo().ok();
+            let playback_rate = playback_info
+                .as_ref()
+                .and_then(|info| info.PlaybackRate().ok())
+                .and_then(|rate| rate.Value().ok());
+
+            let (status_str, is_playing_opt) = match playback_info
+                .as_ref()
+                .and_then(|info| info.PlaybackStatus().ok())
             {
-                Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) => {
+                Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) => {
                     ("Playing", Some(true))
                 }
-                Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused) => {
+                Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused) => {
                     ("Paused", Some(false))
                 }
-                Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped) => {
+                Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Stopped) => {
                     ("Stopped", None)
                 }
                 _ => ("Unknown", None),
@@ -182,14 +202,15 @@ impl MediaBackend for WindowsBackend {
                 id: raw_id.clone(),
                 is_playing,
                 is_browser,
-                payload: (raw_id, normalized, session),
+                payload: (raw_id, normalized, session, playback_rate),
             });
         }
 
-        let Some(((chosen_id, player_name, chosen), status_str)) = self
+        let Some(((chosen_id, player_name, chosen, playback_rate), status_str)) = self
             .selector
             .select(candidates, config.prefer_dedicated_players)
         else {
+            self.last_art = None;
             return PollResult {
                 track: TrackInfo::stopped(update_interval_ms),
                 players: detected,
@@ -244,13 +265,57 @@ impl MediaBackend for WindowsBackend {
                     .unwrap_or(0.0);
                 let len = (end - start).max(0.0);
                 let rel_pos = (pos - start).max(0.0);
-                (rel_pos, len)
+                let last_updated_universal = timeline
+                    .LastUpdatedTime()
+                    .map(|dt| dt.UniversalTime)
+                    .unwrap_or(0);
+                let extrapolated = extrapolate_smtc_position(
+                    rel_pos,
+                    len,
+                    status_str == "Playing",
+                    last_updated_universal,
+                    current_winrt_universal_time(),
+                    playback_rate,
+                );
+                (extrapolated, len)
             }
             Err(_) => (0.0, 0.0),
         };
 
         let progress = compute_progress(position, length);
-        let art_url = read_thumbnail(&chosen, art_cache);
+        let cached_art = self.last_art.as_ref().and_then(|cached| {
+            let matches = cached.chosen_id == chosen_id
+                && cached.title == title
+                && cached.artist == artist
+                && cached.album == album;
+            if !matches || cached.art_url.is_empty() {
+                return None;
+            }
+            let hash = cached.art_url.strip_prefix("/album-art/")?;
+            if art_cache.contains(hash) {
+                Some(cached.art_url.clone())
+            } else {
+                None
+            }
+        });
+
+        let art_url = if let Some(url) = cached_art {
+            url
+        } else {
+            let fresh_url = read_thumbnail(&media_props, art_cache);
+            if !fresh_url.is_empty() {
+                self.last_art = Some(CachedTrackArt {
+                    chosen_id,
+                    title: title.clone(),
+                    artist: artist.clone(),
+                    album: album.clone(),
+                    art_url: fresh_url.clone(),
+                });
+            } else {
+                self.last_art = None;
+            }
+            fresh_url
+        };
 
         PollResult {
             track: TrackInfo {

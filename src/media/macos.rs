@@ -5,18 +5,22 @@ use super::{
 };
 use crate::config::Config;
 use serde::Deserialize;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const OSASCRIPT_TIMEOUT: Duration = Duration::from_millis(2500);
+const OSASCRIPT_POLL_STEP: Duration = Duration::from_millis(25);
 
 const JXA_SCRIPT: &str = r#"
 (function () {
-    const se = Application("System Events");
-    const running = se.processes.name();
     const out = [];
 
     function queryApp(name, isSpotify) {
-        if (!running.includes(name)) return;
         try {
             const app = Application(name);
+            if (!app.running()) return;
             const state = String(app.playerState());
             if (state !== "playing" && state !== "paused") return;
             const track = app.currentTrack();
@@ -71,43 +75,100 @@ impl MacOsBackend {
             warned_osascript: false,
         }
     }
+
+    fn run_osascript(&mut self) -> Option<Vec<u8>> {
+        let mut child = match Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(err) => {
+                if !self.warned_osascript {
+                    tracing::warn!(error = %err, "Failed to run osascript for macOS media backend");
+                    self.warned_osascript = true;
+                } else {
+                    tracing::debug!(error = %err, "Failed to run osascript for macOS media backend");
+                }
+                return None;
+            }
+        };
+
+        let deadline = Instant::now() + OSASCRIPT_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if !self.warned_osascript {
+                            tracing::warn!(
+                                timeout_ms = OSASCRIPT_TIMEOUT.as_millis(),
+                                "osascript timed out (check macOS Automation permission for OBS Studio)"
+                            );
+                            self.warned_osascript = true;
+                        } else {
+                            tracing::debug!("osascript timed out");
+                        }
+                        return None;
+                    }
+                    thread::sleep(OSASCRIPT_POLL_STEP);
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if !self.warned_osascript {
+                        tracing::warn!(error = %err, "Failed waiting for osascript");
+                        self.warned_osascript = true;
+                    }
+                    return None;
+                }
+            }
+        };
+
+        let mut stdout = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = out.read_to_end(&mut stdout);
+        }
+
+        if !status.success() {
+            let mut stderr = Vec::new();
+            if let Some(mut err_pipe) = child.stderr.take() {
+                let _ = err_pipe.read_to_end(&mut stderr);
+            }
+            if !self.warned_osascript {
+                let stderr_str = String::from_utf8_lossy(&stderr);
+                tracing::warn!(stderr = %stderr_str.trim(), "osascript returned non-zero status");
+                self.warned_osascript = true;
+            } else {
+                tracing::debug!("osascript returned non-zero status");
+            }
+            return None;
+        }
+
+        Some(stdout)
+    }
 }
 
 impl MediaBackend for MacOsBackend {
     fn poll(&mut self, config: &Config, art_cache: &ArtworkCache) -> PollResult {
         let update_interval_ms = config.update_interval_ms();
 
-        let output = match Command::new("osascript")
-            .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
-            .output()
-        {
-            Ok(out) => out,
-            Err(err) => {
-                if !self.warned_osascript {
-                    tracing::warn!(error = %err, "Failed to run osascript for macOS media backend");
-                    self.warned_osascript = true;
-                }
-                return PollResult {
-                    track: TrackInfo::stopped(update_interval_ms),
-                    players: Vec::new(),
-                };
-            }
-        };
-
-        if !output.status.success() {
-            if !self.warned_osascript {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                tracing::warn!(stderr = %stderr.trim(), "osascript returned non-zero status");
-                self.warned_osascript = true;
-            }
+        let Some(stdout) = self.run_osascript() else {
             return PollResult {
                 track: TrackInfo::stopped(update_interval_ms),
                 players: Vec::new(),
             };
-        }
+        };
 
-        let raw_candidates: Vec<JxaCandidate> = match serde_json::from_slice(&output.stdout) {
-            Ok(parsed) => parsed,
+        let raw_candidates: Vec<JxaCandidate> = match serde_json::from_slice(&stdout) {
+            Ok(parsed) => {
+                self.warned_osascript = false;
+                parsed
+            }
             Err(err) => {
                 tracing::debug!(error = %err, "Failed to parse JXA media output");
                 return PollResult {

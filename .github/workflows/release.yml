@@ -44,9 +44,14 @@ jobs:
       - name: Build release cdylib
         run: cargo build --release
 
-      - name: Verify exported OBS symbols
+      - name: Verify exported OBS symbols and glibc baseline
         run: |
-          nm -D target/release/libobs_now_playing_api.so | grep obs_module
+          objdump -T "target/release/libobs_now_playing_api.so" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV | tail -n 5 || true
+          SYMS=$(nm -D target/release/libobs_now_playing_api.so)
+          echo "$SYMS" | grep obs_module
+          for sym in obs_module_load obs_module_unload obs_module_ver obs_module_set_pointer obs_current_module obs_module_name obs_module_description obs_module_author; do
+            echo "$SYMS" | grep -q " $sym\$" || { echo "Missing exported symbol: $sym"; exit 1; }
+          done
 
       - name: Package plugin archive
         run: |
@@ -143,7 +148,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
-            VERSION="0.1.0"
+            VERSION="0.1.1"
           fi
           cat > dist/obs-now-playing-api.plugin/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>

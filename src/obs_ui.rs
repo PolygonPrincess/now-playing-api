@@ -1,7 +1,10 @@
-use crate::config::Config;
+use crate::config::{format_bind_address, Config, MAX_INTERVAL_SECS, MIN_INTERVAL_SECS};
 use crate::media::{format_detected_players, DetectedPlayer};
+use crate::obs_ffi::load_fn;
+use crate::ServerStatus;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::mem::{size_of, transmute_copy};
+use std::mem::size_of;
+use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -11,6 +14,7 @@ const OBS_PROPERTIES_DEFER_UPDATE: u32 = 1 << 0;
 const OBS_TEXT_DEFAULT: u32 = 0;
 const OBS_TEXT_INFO: u32 = 3;
 const OBS_TEXT_INFO_NORMAL: u32 = 0;
+const OBS_TEXT_INFO_ERROR: u32 = 2;
 const OBS_EDITABLE_LIST_TYPE_STRINGS: u32 = 0;
 
 const SOURCE_ID: &[u8] = b"obs_now_playing_api_settings\0";
@@ -132,6 +136,11 @@ struct ObsApi {
     obs_data_set_double: ObsDataSetDoubleFn,
     obs_data_set_bool: ObsDataSetBoolFn,
     obs_data_set_array: ObsDataSetArrayFn,
+    obs_data_set_default_string: ObsDataSetStringFn,
+    obs_data_set_default_int: ObsDataSetIntFn,
+    obs_data_set_default_double: ObsDataSetDoubleFn,
+    obs_data_set_default_bool: ObsDataSetBoolFn,
+    obs_data_set_default_array: ObsDataSetArrayFn,
     obs_data_get_string: ObsDataGetStringFn,
     obs_data_get_int: ObsDataGetIntFn,
     obs_data_get_double: ObsDataGetDoubleFn,
@@ -142,42 +151,6 @@ struct ObsApi {
     obs_data_array_count: ObsDataArrayCountFn,
     obs_data_array_item: ObsDataArrayItemFn,
     obs_data_array_push_back: ObsDataArrayPushBackFn,
-}
-
-#[cfg(unix)]
-unsafe fn resolve_raw_symbol(name: &[u8]) -> Option<*mut c_void> {
-    let ptr = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr() as *const c_char);
-    if ptr.is_null() {
-        None
-    } else {
-        Some(ptr)
-    }
-}
-
-#[cfg(windows)]
-unsafe fn resolve_raw_symbol(name: &[u8]) -> Option<*mut c_void> {
-    use windows::core::PCSTR;
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-
-    let sym = PCSTR::from_raw(name.as_ptr());
-    for module_name in [b"obs.dll\0".as_ptr(), b"obs-frontend-api.dll\0".as_ptr()] {
-        if let Ok(handle) = GetModuleHandleA(PCSTR::from_raw(module_name)) {
-            if let Some(addr) = GetProcAddress(handle, sym) {
-                return Some(addr as *mut c_void);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(any(unix, windows)))]
-unsafe fn resolve_raw_symbol(_name: &[u8]) -> Option<*mut c_void> {
-    None
-}
-
-unsafe fn load_fn<T: Copy>(name: &[u8]) -> Option<T> {
-    let raw = resolve_raw_symbol(name)?;
-    Some(transmute_copy(&raw))
 }
 
 impl ObsApi {
@@ -212,6 +185,11 @@ impl ObsApi {
             obs_data_set_double: load_fn(b"obs_data_set_double\0")?,
             obs_data_set_bool: load_fn(b"obs_data_set_bool\0")?,
             obs_data_set_array: load_fn(b"obs_data_set_array\0")?,
+            obs_data_set_default_string: load_fn(b"obs_data_set_default_string\0")?,
+            obs_data_set_default_int: load_fn(b"obs_data_set_default_int\0")?,
+            obs_data_set_default_double: load_fn(b"obs_data_set_default_double\0")?,
+            obs_data_set_default_bool: load_fn(b"obs_data_set_default_bool\0")?,
+            obs_data_set_default_array: load_fn(b"obs_data_set_default_array\0")?,
             obs_data_get_string: load_fn(b"obs_data_get_string\0")?,
             obs_data_get_int: load_fn(b"obs_data_get_int\0")?,
             obs_data_get_double: load_fn(b"obs_data_get_double\0")?,
@@ -230,6 +208,7 @@ pub struct UiSharedContext {
     pub config: Arc<RwLock<Config>>,
     pub detected_players: Arc<RwLock<Vec<DetectedPlayer>>>,
     pub active_bind: (String, u16),
+    pub server_status: Arc<RwLock<ServerStatus>>,
     pub refresh_fn: Arc<dyn Fn() + Send + Sync>,
     pub config_changed_fn: Arc<dyn Fn() + Send + Sync>,
 }
@@ -281,64 +260,126 @@ fn formatted_players_text(ctx: &UiSharedContext) -> String {
     format!("Detected Players:\n{}", format_detected_players(&list))
 }
 
+pub(crate) fn format_server_status_ui(
+    active_bind: &(String, u16),
+    status: &ServerStatus,
+) -> (String, u32) {
+    let (host, port) = active_bind;
+    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let is_wildcard = unbracketed == "0.0.0.0" || unbracketed == "::";
+    let display_url = if is_wildcard {
+        format!("http://127.0.0.1:{port}/overlay")
+    } else {
+        format!("http://{}/overlay", format_bind_address(host, *port))
+    };
+
+    match status {
+        ServerStatus::Listening(bound_addr) => {
+            if is_wildcard {
+                (
+                    format!("Overlay URL: {display_url} (listening on {bound_addr})"),
+                    OBS_TEXT_INFO_NORMAL,
+                )
+            } else {
+                (format!("Overlay URL: {display_url}"), OBS_TEXT_INFO_NORMAL)
+            }
+        }
+        ServerStatus::Starting => (
+            format!("Overlay URL: {display_url} (starting HTTP server...)"),
+            OBS_TEXT_INFO_NORMAL,
+        ),
+        ServerStatus::BindFailed { address, error } => (
+            format!("HTTP server failed to bind to {address}: {error}"),
+            OBS_TEXT_INFO_ERROR,
+        ),
+    }
+}
+
+fn current_server_status_ui(ctx: &UiSharedContext) -> (String, u32) {
+    let status = ctx
+        .server_status
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or(ServerStatus::Starting);
+    format_server_status_ui(&ctx.active_bind, &status)
+}
+
 unsafe extern "C" fn source_get_name(_type_data: *mut c_void) -> *const c_char {
-    SOURCE_NAME.as_ptr() as *const c_char
+    panic::catch_unwind(AssertUnwindSafe(|| SOURCE_NAME.as_ptr() as *const c_char))
+        .unwrap_or(ptr::null())
 }
 
 unsafe extern "C" fn source_create(_settings: *mut c_void, _source: *mut c_void) -> *mut c_void {
-    Box::into_raw(Box::new(0u8)) as *mut c_void
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        Box::into_raw(Box::new(0u8)) as *mut c_void
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 unsafe extern "C" fn source_destroy(data: *mut c_void) {
-    if !data.is_null() {
-        drop(Box::from_raw(data as *mut u8));
-    }
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        if !data.is_null() {
+            drop(Box::from_raw(data as *mut u8));
+        }
+    }));
 }
 
 unsafe extern "C" fn source_get_width(_data: *mut c_void) -> u32 {
-    0
+    panic::catch_unwind(AssertUnwindSafe(|| 0)).unwrap_or(0)
 }
 
 unsafe extern "C" fn source_get_height(_data: *mut c_void) -> u32 {
-    0
+    panic::catch_unwind(AssertUnwindSafe(|| 0)).unwrap_or(0)
 }
 
 unsafe extern "C" fn source_get_defaults(settings: *mut c_void) {
-    if settings.is_null() {
-        return;
-    }
-    let Some(api) = OBS_API.get() else {
-        return;
-    };
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        if settings.is_null() {
+            return;
+        }
+        let Some(api) = OBS_API.get() else {
+            return;
+        };
 
-    let defaults = Config::default();
-    let host_c = to_c_string_lossy(&defaults.host);
+        let defaults = Config::default();
+        let host_c = to_c_string_lossy(&defaults.host);
 
-    (api.obs_data_set_bool)(
-        settings,
-        PROP_IGNORE_BROWSERS.as_ptr() as *const c_char,
-        defaults.ignore_browsers,
-    );
-    (api.obs_data_set_bool)(
-        settings,
-        PROP_PREFER_DEDICATED.as_ptr() as *const c_char,
-        defaults.prefer_dedicated_players,
-    );
-    (api.obs_data_set_double)(
-        settings,
-        PROP_INTERVAL.as_ptr() as *const c_char,
-        defaults.interval,
-    );
-    (api.obs_data_set_string)(
-        settings,
-        PROP_HOST.as_ptr() as *const c_char,
-        host_c.as_ptr(),
-    );
-    (api.obs_data_set_int)(
-        settings,
-        PROP_PORT.as_ptr() as *const c_char,
-        defaults.port as i64,
-    );
+        (api.obs_data_set_default_bool)(
+            settings,
+            PROP_IGNORE_BROWSERS.as_ptr() as *const c_char,
+            defaults.ignore_browsers,
+        );
+        (api.obs_data_set_default_bool)(
+            settings,
+            PROP_PREFER_DEDICATED.as_ptr() as *const c_char,
+            defaults.prefer_dedicated_players,
+        );
+        (api.obs_data_set_default_double)(
+            settings,
+            PROP_INTERVAL.as_ptr() as *const c_char,
+            defaults.interval,
+        );
+        (api.obs_data_set_default_string)(
+            settings,
+            PROP_HOST.as_ptr() as *const c_char,
+            host_c.as_ptr(),
+        );
+        (api.obs_data_set_default_int)(
+            settings,
+            PROP_PORT.as_ptr() as *const c_char,
+            defaults.port as i64,
+        );
+
+        let arr = (api.obs_data_array_create)();
+        if !arr.is_null() {
+            (api.obs_data_set_default_array)(
+                settings,
+                PROP_IGNORED_PLAYERS.as_ptr() as *const c_char,
+                arr,
+            );
+            (api.obs_data_array_release)(arr);
+        }
+    }));
 }
 
 unsafe extern "C" fn on_refresh_players_clicked(
@@ -346,249 +387,277 @@ unsafe extern "C" fn on_refresh_players_clicked(
     _property: *mut c_void,
     _data: *mut c_void,
 ) -> bool {
-    let Some(api) = OBS_API.get() else {
-        return false;
-    };
-    let Some(ctx) = shared_ctx() else {
-        return false;
-    };
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(api) = OBS_API.get() else {
+            return false;
+        };
+        let Some(ctx) = shared_ctx() else {
+            return false;
+        };
 
-    (ctx.refresh_fn)();
+        (ctx.refresh_fn)();
 
-    if !props.is_null() {
-        let prop = (api.obs_properties_get)(
-            props,
-            PROP_DETECTED_PLAYERS.as_ptr() as *const c_char,
-        );
-        if !prop.is_null() {
-            let desc = to_c_string_lossy(&formatted_players_text(&ctx));
-            (api.obs_property_set_description)(prop, desc.as_ptr());
+        if !props.is_null() {
+            let prop_players = (api.obs_properties_get)(
+                props,
+                PROP_DETECTED_PLAYERS.as_ptr() as *const c_char,
+            );
+            if !prop_players.is_null() {
+                let desc = to_c_string_lossy(&formatted_players_text(&ctx));
+                (api.obs_property_set_description)(prop_players, desc.as_ptr());
+            }
+
+            let prop_overlay =
+                (api.obs_properties_get)(props, PROP_OVERLAY_URL.as_ptr() as *const c_char);
+            if !prop_overlay.is_null() {
+                let (status_text, info_type) = current_server_status_ui(&ctx);
+                let status_c = to_c_string_lossy(&status_text);
+                (api.obs_property_set_description)(prop_overlay, status_c.as_ptr());
+                if let Some(set_info_type) = api.obs_property_text_set_info_type {
+                    set_info_type(prop_overlay, info_type);
+                }
+            }
         }
-    }
 
-    true
+        true
+    }))
+    .unwrap_or(false)
 }
 
 unsafe extern "C" fn source_get_properties(data: *mut c_void) -> *mut c_void {
-    let Some(api) = OBS_API.get() else {
-        return ptr::null_mut();
-    };
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(api) = OBS_API.get() else {
+            return ptr::null_mut();
+        };
 
-    let props = (api.obs_properties_create)();
-    if props.is_null() {
-        return ptr::null_mut();
-    }
-    (api.obs_properties_set_flags)(props, OBS_PROPERTIES_DEFER_UPDATE);
-
-    let (overlay_text, players_text) = if data.is_null() {
-        (
-            "Overlay URL: http://127.0.0.1:8080/overlay".to_string(),
-            "Detected Players:\nNo media players currently detected.".to_string(),
-        )
-    } else if let Some(ctx) = shared_ctx() {
-        (
-            format!(
-                "Overlay URL: http://{}:{}/overlay",
-                ctx.active_bind.0, ctx.active_bind.1
-            ),
-            formatted_players_text(&ctx),
-        )
-    } else {
-        (
-            "Overlay URL: http://127.0.0.1:8080/overlay".to_string(),
-            "Detected Players:\nNo media players currently detected.".to_string(),
-        )
-    };
-
-    let overlay_c = to_c_string_lossy(&overlay_text);
-    let p_overlay = (api.obs_properties_add_text)(
-        props,
-        PROP_OVERLAY_URL.as_ptr() as *const c_char,
-        overlay_c.as_ptr(),
-        OBS_TEXT_INFO,
-    );
-    if !p_overlay.is_null() {
-        if let Some(set_info_type) = api.obs_property_text_set_info_type {
-            set_info_type(p_overlay, OBS_TEXT_INFO_NORMAL);
+        let props = (api.obs_properties_create)();
+        if props.is_null() {
+            return ptr::null_mut();
         }
-        if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
-            set_wrap(p_overlay, true);
+        (api.obs_properties_set_flags)(props, OBS_PROPERTIES_DEFER_UPDATE);
+
+        let ((overlay_text, overlay_info_type), players_text) = if data.is_null() {
+            (
+                (
+                    "Overlay URL: http://127.0.0.1:8080/overlay".to_string(),
+                    OBS_TEXT_INFO_NORMAL,
+                ),
+                "Detected Players:\nNo media players currently detected.".to_string(),
+            )
+        } else if let Some(ctx) = shared_ctx() {
+            (current_server_status_ui(&ctx), formatted_players_text(&ctx))
+        } else {
+            (
+                (
+                    "Overlay URL: http://127.0.0.1:8080/overlay".to_string(),
+                    OBS_TEXT_INFO_NORMAL,
+                ),
+                "Detected Players:\nNo media players currently detected.".to_string(),
+            )
+        };
+
+        let overlay_c = to_c_string_lossy(&overlay_text);
+        let p_overlay = (api.obs_properties_add_text)(
+            props,
+            PROP_OVERLAY_URL.as_ptr() as *const c_char,
+            overlay_c.as_ptr(),
+            OBS_TEXT_INFO,
+        );
+        if !p_overlay.is_null() {
+            if let Some(set_info_type) = api.obs_property_text_set_info_type {
+                set_info_type(p_overlay, overlay_info_type);
+            }
+            if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
+                set_wrap(p_overlay, true);
+            }
         }
-    }
 
-    let players_c = to_c_string_lossy(&players_text);
-    let p_players = (api.obs_properties_add_text)(
-        props,
-        PROP_DETECTED_PLAYERS.as_ptr() as *const c_char,
-        players_c.as_ptr(),
-        OBS_TEXT_INFO,
-    );
-    if !p_players.is_null() {
-        if let Some(set_info_type) = api.obs_property_text_set_info_type {
-            set_info_type(p_players, OBS_TEXT_INFO_NORMAL);
+        let players_c = to_c_string_lossy(&players_text);
+        let p_players = (api.obs_properties_add_text)(
+            props,
+            PROP_DETECTED_PLAYERS.as_ptr() as *const c_char,
+            players_c.as_ptr(),
+            OBS_TEXT_INFO,
+        );
+        if !p_players.is_null() {
+            if let Some(set_info_type) = api.obs_property_text_set_info_type {
+                set_info_type(p_players, OBS_TEXT_INFO_NORMAL);
+            }
+            if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
+                set_wrap(p_players, true);
+            }
         }
-        if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
-            set_wrap(p_players, true);
+
+        (api.obs_properties_add_button2)(
+            props,
+            PROP_REFRESH_PLAYERS.as_ptr() as *const c_char,
+            b"Refresh players\0".as_ptr() as *const c_char,
+            on_refresh_players_clicked,
+            ptr::null_mut(),
+        );
+
+        (api.obs_properties_add_bool)(
+            props,
+            PROP_IGNORE_BROWSERS.as_ptr() as *const c_char,
+            b"Ignore web browsers\0".as_ptr() as *const c_char,
+        );
+
+        (api.obs_properties_add_bool)(
+            props,
+            PROP_PREFER_DEDICATED.as_ptr() as *const c_char,
+            b"Prefer dedicated music players over browsers\0".as_ptr() as *const c_char,
+        );
+
+        (api.obs_properties_add_editable_list)(
+            props,
+            PROP_IGNORED_PLAYERS.as_ptr() as *const c_char,
+            b"Ignored players (substrings)\0".as_ptr() as *const c_char,
+            OBS_EDITABLE_LIST_TYPE_STRINGS,
+            ptr::null(),
+            ptr::null(),
+        );
+
+        (api.obs_properties_add_float)(
+            props,
+            PROP_INTERVAL.as_ptr() as *const c_char,
+            b"Poll interval (seconds)\0".as_ptr() as *const c_char,
+            MIN_INTERVAL_SECS,
+            MAX_INTERVAL_SECS,
+            0.1,
+        );
+
+        (api.obs_properties_add_text)(
+            props,
+            PROP_HOST.as_ptr() as *const c_char,
+            b"HTTP host\0".as_ptr() as *const c_char,
+            OBS_TEXT_DEFAULT,
+        );
+
+        (api.obs_properties_add_int)(
+            props,
+            PROP_PORT.as_ptr() as *const c_char,
+            b"HTTP port\0".as_ptr() as *const c_char,
+            1,
+            65535,
+            1,
+        );
+
+        let p_note = (api.obs_properties_add_text)(
+            props,
+            PROP_RESTART_NOTE.as_ptr() as *const c_char,
+            b"Note: Changing HTTP host or port requires restarting OBS Studio.\0".as_ptr()
+                as *const c_char,
+            OBS_TEXT_INFO,
+        );
+        if !p_note.is_null() {
+            if let Some(set_info_type) = api.obs_property_text_set_info_type {
+                set_info_type(p_note, OBS_TEXT_INFO_NORMAL);
+            }
+            if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
+                set_wrap(p_note, true);
+            }
         }
-    }
 
-    (api.obs_properties_add_button2)(
-        props,
-        PROP_REFRESH_PLAYERS.as_ptr() as *const c_char,
-        b"Refresh players\0".as_ptr() as *const c_char,
-        on_refresh_players_clicked,
-        ptr::null_mut(),
-    );
-
-    (api.obs_properties_add_bool)(
-        props,
-        PROP_IGNORE_BROWSERS.as_ptr() as *const c_char,
-        b"Ignore web browsers\0".as_ptr() as *const c_char,
-    );
-
-    (api.obs_properties_add_bool)(
-        props,
-        PROP_PREFER_DEDICATED.as_ptr() as *const c_char,
-        b"Prefer dedicated music players over browsers\0".as_ptr() as *const c_char,
-    );
-
-    (api.obs_properties_add_editable_list)(
-        props,
-        PROP_IGNORED_PLAYERS.as_ptr() as *const c_char,
-        b"Ignored players (substrings)\0".as_ptr() as *const c_char,
-        OBS_EDITABLE_LIST_TYPE_STRINGS,
-        ptr::null(),
-        ptr::null(),
-    );
-
-    (api.obs_properties_add_float)(
-        props,
-        PROP_INTERVAL.as_ptr() as *const c_char,
-        b"Poll interval (seconds)\0".as_ptr() as *const c_char,
-        0.25,
-        10.0,
-        0.25,
-    );
-
-    (api.obs_properties_add_text)(
-        props,
-        PROP_HOST.as_ptr() as *const c_char,
-        b"HTTP host\0".as_ptr() as *const c_char,
-        OBS_TEXT_DEFAULT,
-    );
-
-    (api.obs_properties_add_int)(
-        props,
-        PROP_PORT.as_ptr() as *const c_char,
-        b"HTTP port\0".as_ptr() as *const c_char,
-        1,
-        65535,
-        1,
-    );
-
-    let p_note = (api.obs_properties_add_text)(
-        props,
-        PROP_RESTART_NOTE.as_ptr() as *const c_char,
-        b"Note: Changing HTTP host or port requires restarting OBS Studio.\0".as_ptr()
-            as *const c_char,
-        OBS_TEXT_INFO,
-    );
-    if !p_note.is_null() {
-        if let Some(set_info_type) = api.obs_property_text_set_info_type {
-            set_info_type(p_note, OBS_TEXT_INFO_NORMAL);
-        }
-        if let Some(set_wrap) = api.obs_property_text_set_info_word_wrap {
-            set_wrap(p_note, true);
-        }
-    }
-
-    props
+        props
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
-    if data.is_null() || settings.is_null() {
-        return;
-    }
-    let Some(api) = OBS_API.get() else {
-        return;
-    };
-    let Some(ctx) = shared_ctx() else {
-        return;
-    };
-
-    let ignore_browsers =
-        (api.obs_data_get_bool)(settings, PROP_IGNORE_BROWSERS.as_ptr() as *const c_char);
-    let prefer_dedicated_players =
-        (api.obs_data_get_bool)(settings, PROP_PREFER_DEDICATED.as_ptr() as *const c_char);
-    let interval = (api.obs_data_get_double)(settings, PROP_INTERVAL.as_ptr() as *const c_char);
-
-    let host_ptr = (api.obs_data_get_string)(settings, PROP_HOST.as_ptr() as *const c_char);
-    let host = if host_ptr.is_null() {
-        String::new()
-    } else {
-        CStr::from_ptr(host_ptr).to_string_lossy().into_owned()
-    };
-
-    let port_raw = (api.obs_data_get_int)(settings, PROP_PORT.as_ptr() as *const c_char);
-    let port = port_raw.clamp(1, 65535) as u16;
-
-    let mut ignored_players = Vec::new();
-    let arr = (api.obs_data_get_array)(settings, PROP_IGNORED_PLAYERS.as_ptr() as *const c_char);
-    if !arr.is_null() {
-        let count = (api.obs_data_array_count)(arr);
-        for i in 0..count {
-            let item = (api.obs_data_array_item)(arr, i);
-            if !item.is_null() {
-                let val_ptr = (api.obs_data_get_string)(item, KEY_VALUE.as_ptr() as *const c_char);
-                if !val_ptr.is_null() {
-                    let s = CStr::from_ptr(val_ptr).to_string_lossy().trim().to_string();
-                    if !s.is_empty() {
-                        ignored_players.push(s);
-                    }
-                }
-                (api.obs_data_release)(item);
-            }
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() || settings.is_null() {
+            return;
         }
-        (api.obs_data_array_release)(arr);
-    }
+        let Some(api) = OBS_API.get() else {
+            return;
+        };
+        let Some(ctx) = shared_ctx() else {
+            return;
+        };
 
-    let mut new_cfg = Config {
-        host,
-        port,
-        interval,
-        ignored_players,
-        ignore_browsers,
-        prefer_dedicated_players,
-    };
-    new_cfg.sanitize();
+        let ignore_browsers =
+            (api.obs_data_get_bool)(settings, PROP_IGNORE_BROWSERS.as_ptr() as *const c_char);
+        let prefer_dedicated_players =
+            (api.obs_data_get_bool)(settings, PROP_PREFER_DEDICATED.as_ptr() as *const c_char);
+        let interval =
+            (api.obs_data_get_double)(settings, PROP_INTERVAL.as_ptr() as *const c_char);
 
-    if let Ok(mut guard) = ctx.config.write() {
-        *guard = new_cfg.clone();
-    }
+        let host_ptr = (api.obs_data_get_string)(settings, PROP_HOST.as_ptr() as *const c_char);
+        let host = if host_ptr.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(host_ptr).to_string_lossy().into_owned()
+        };
 
-    if let Err(err) = new_cfg.save() {
-        tracing::warn!(error = %err, "Failed to save config.toml from OBS Settings UI");
-    } else {
-        tracing::info!("Saved obs-now-playing-api settings to config.toml");
-    }
+        let port_raw = (api.obs_data_get_int)(settings, PROP_PORT.as_ptr() as *const c_char);
+        let port = if (1..=65535).contains(&port_raw) {
+            port_raw as u16
+        } else {
+            Config::default().port
+        };
 
-    (ctx.config_changed_fn)();
+        let mut ignored_players = Vec::new();
+        let arr =
+            (api.obs_data_get_array)(settings, PROP_IGNORED_PLAYERS.as_ptr() as *const c_char);
+        if !arr.is_null() {
+            let count = (api.obs_data_array_count)(arr);
+            for i in 0..count {
+                let item = (api.obs_data_array_item)(arr, i);
+                if !item.is_null() {
+                    let val_ptr =
+                        (api.obs_data_get_string)(item, KEY_VALUE.as_ptr() as *const c_char);
+                    if !val_ptr.is_null() {
+                        let s = CStr::from_ptr(val_ptr).to_string_lossy().trim().to_string();
+                        if !s.is_empty() {
+                            ignored_players.push(s);
+                        }
+                    }
+                    (api.obs_data_release)(item);
+                }
+            }
+            (api.obs_data_array_release)(arr);
+        }
+
+        let mut new_cfg = Config {
+            host,
+            port,
+            interval,
+            ignored_players,
+            ignore_browsers,
+            prefer_dedicated_players,
+        };
+        new_cfg.sanitize();
+
+        if let Ok(mut guard) = ctx.config.write() {
+            *guard = new_cfg.clone();
+        }
+
+        if let Err(err) = new_cfg.save() {
+            tracing::warn!(error = %err, "Failed to save config.toml from OBS Settings UI");
+        } else {
+            tracing::info!("Saved obs-now-playing-api settings to config.toml");
+        }
+
+        (ctx.config_changed_fn)();
+    }));
 }
 
 unsafe extern "C" fn open_settings_cb(source_ptr: *mut c_void) {
-    if source_ptr.is_null() {
-        return;
-    }
-    let Some(api) = OBS_API.get() else {
-        return;
-    };
-    if let Some(ctx) = shared_ctx() {
-        (ctx.refresh_fn)();
-    }
-    if let Some(update_props) = api.obs_source_update_properties {
-        update_props(source_ptr);
-    }
-    (api.obs_frontend_open_source_properties)(source_ptr);
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        if source_ptr.is_null() {
+            return;
+        }
+        let Some(api) = OBS_API.get() else {
+            return;
+        };
+        if let Some(ctx) = shared_ctx() {
+            (ctx.refresh_fn)();
+        }
+        if let Some(update_props) = api.obs_source_update_properties {
+            update_props(source_ptr);
+        }
+        (api.obs_frontend_open_source_properties)(source_ptr);
+    }));
 }
 
 unsafe fn seed_obs_data_from_config(api: &ObsApi, cfg: &Config) -> *mut c_void {
@@ -701,5 +770,46 @@ pub fn init(ctx: Arc<UiSharedContext>) -> Option<ObsUiHandle> {
         );
 
         Some(ObsUiHandle { source })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_server_status_ui_formats_wildcard_ipv6_and_bind_errors() {
+        let (msg, kind) = format_server_status_ui(
+            &("0.0.0.0".to_string(), 8080),
+            &ServerStatus::Listening("0.0.0.0:8080".to_string()),
+        );
+        assert_eq!(kind, OBS_TEXT_INFO_NORMAL);
+        assert!(msg.contains("http://127.0.0.1:8080/overlay"));
+        assert!(msg.contains("0.0.0.0:8080"));
+
+        let (msg_v6_wild, kind_v6_wild) = format_server_status_ui(
+            &("::".to_string(), 8080),
+            &ServerStatus::Listening("[::]:8080".to_string()),
+        );
+        assert_eq!(kind_v6_wild, OBS_TEXT_INFO_NORMAL);
+        assert!(msg_v6_wild.contains("http://127.0.0.1:8080/overlay"));
+
+        let (msg_v6, kind_v6) = format_server_status_ui(
+            &("::1".to_string(), 8080),
+            &ServerStatus::Listening("[::1]:8080".to_string()),
+        );
+        assert_eq!(kind_v6, OBS_TEXT_INFO_NORMAL);
+        assert_eq!(msg_v6, "Overlay URL: http://[::1]:8080/overlay");
+
+        let (msg_err, kind_err) = format_server_status_ui(
+            &("127.0.0.1".to_string(), 8080),
+            &ServerStatus::BindFailed {
+                address: "127.0.0.1:8080".to_string(),
+                error: "Address already in use".to_string(),
+            },
+        );
+        assert_eq!(kind_err, OBS_TEXT_INFO_ERROR);
+        assert!(msg_err.contains("127.0.0.1:8080"));
+        assert!(msg_err.contains("Address already in use"));
     }
 }

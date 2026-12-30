@@ -9,6 +9,7 @@ use mpris::{PlaybackStatus, Player, PlayerFinder};
 pub struct LinuxBackend {
     finder: Option<PlayerFinder>,
     selector: PlayerSelector,
+    warned_dbus: bool,
 }
 
 impl LinuxBackend {
@@ -16,6 +17,7 @@ impl LinuxBackend {
         Self {
             finder: None,
             selector: PlayerSelector::new(),
+            warned_dbus: false,
         }
     }
 
@@ -24,7 +26,12 @@ impl LinuxBackend {
             match PlayerFinder::new() {
                 Ok(finder) => self.finder = Some(finder),
                 Err(err) => {
-                    tracing::debug!(error = %err, "Failed to connect to D-Bus session bus for MPRIS");
+                    if !self.warned_dbus {
+                        tracing::warn!(error = %err, "Failed to connect to D-Bus session bus for MPRIS");
+                        self.warned_dbus = true;
+                    } else {
+                        tracing::debug!(error = %err, "Failed to connect to D-Bus session bus for MPRIS");
+                    }
                     return None;
                 }
             }
@@ -53,9 +60,17 @@ impl MediaBackend for LinuxBackend {
         };
 
         let players = match finder.find_all() {
-            Ok(list) => list,
+            Ok(list) => {
+                self.warned_dbus = false;
+                list
+            }
             Err(err) => {
-                tracing::debug!(error = %err, "MPRIS find_all failed; resetting D-Bus finder");
+                if !self.warned_dbus {
+                    tracing::warn!(error = %err, "MPRIS find_all failed; resetting D-Bus finder");
+                    self.warned_dbus = true;
+                } else {
+                    tracing::debug!(error = %err, "MPRIS find_all failed; resetting D-Bus finder");
+                }
                 self.finder = None;
                 self.selector.clear();
                 return PollResult {

@@ -1,5 +1,6 @@
 pub mod config;
 pub mod media;
+pub(crate) mod obs_ffi;
 pub mod obs_ui;
 pub mod server;
 
@@ -15,6 +16,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 include!(concat!(env!("OUT_DIR"), "/obs_ver.rs"));
 
@@ -52,15 +55,115 @@ impl Drop for CompletionSignal {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerStatus {
+    Starting,
+    Listening(String),
+    BindFailed { address: String, error: String },
+}
+
+struct BlogFieldVisitor {
+    message: Option<String>,
+    fields: Vec<String>,
+}
+
+impl BlogFieldVisitor {
+    fn new() -> Self {
+        Self {
+            message: None,
+            fields: Vec::new(),
+        }
+    }
+
+    fn push_field(&mut self, field: &tracing::field::Field, value: String) {
+        if field.name() == "message" {
+            self.message = Some(value);
+        } else {
+            self.fields.push(format!("{}={}", field.name(), value));
+        }
+    }
+
+    fn format(self) -> String {
+        match (self.message, self.fields.is_empty()) {
+            (Some(msg), true) => msg,
+            (Some(msg), false) => format!("{msg} ({})", self.fields.join(", ")),
+            (None, false) => self.fields.join(", "),
+            (None, true) => String::new(),
+        }
+    }
+}
+
+impl tracing::field::Visit for BlogFieldVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.push_field(field, format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.push_field(field, value.to_string());
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.push_field(field, value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.push_field(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.push_field(field, value.to_string());
+    }
+
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        self.push_field(field, value.to_string());
+    }
+}
+
+struct ObsBlogLayer {
+    blog_fn: obs_ffi::ObsBlogFn,
+}
+
+impl<S> tracing_subscriber::Layer<S> for ObsBlogLayer
+where
+    S: tracing::Subscriber,
+{
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let level = match *event.metadata().level() {
+            tracing::Level::ERROR => obs_ffi::LOG_ERROR,
+            tracing::Level::WARN => obs_ffi::LOG_WARNING,
+            tracing::Level::INFO => obs_ffi::LOG_INFO,
+            tracing::Level::DEBUG | tracing::Level::TRACE => obs_ffi::LOG_DEBUG,
+        };
+
+        let mut visitor = BlogFieldVisitor::new();
+        event.record(&mut visitor);
+        let formatted = visitor.format();
+        if !formatted.is_empty() {
+            obs_ffi::write_blog(self.blog_fn, level, &formatted);
+        }
+    }
+}
+
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("obs_now_playing_api=info"));
 
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .with_target(false)
-        .try_init();
+    if let Some(blog_fn) = unsafe { obs_ffi::resolve_blog() } {
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(ObsBlogLayer { blog_fn })
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(filter)
+            .with_target(false)
+            .try_init();
+    }
 }
 
 fn run_monitor_loop(
@@ -108,35 +211,61 @@ fn run_monitor_loop(
     }
 }
 
+fn set_server_status(status_lock: &RwLock<ServerStatus>, next: ServerStatus) {
+    if let Ok(mut guard) = status_lock.write() {
+        *guard = next;
+    }
+}
+
 fn run_http_server(
     host: String,
     port: u16,
     state: AppState,
+    server_status: Arc<RwLock<ServerStatus>>,
     cancel: CancellationToken,
     _done: CompletionSignal,
 ) {
+    let addr = config::format_bind_address(&host, port);
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(rt) => rt,
         Err(err) => {
+            set_server_status(
+                &server_status,
+                ServerStatus::BindFailed {
+                    address: addr,
+                    error: err.to_string(),
+                },
+            );
             tracing::error!(error = %err, "Failed to build Tokio runtime for HTTP server");
             return;
         }
     };
 
     runtime.block_on(async move {
-        let addr = format!("{host}:{port}");
         let listener = match tokio::net::TcpListener::bind(&addr).await {
             Ok(l) => l,
             Err(err) => {
+                set_server_status(
+                    &server_status,
+                    ServerStatus::BindFailed {
+                        address: addr.clone(),
+                        error: err.to_string(),
+                    },
+                );
                 tracing::error!(address = %addr, error = %err, "Failed to bind HTTP server");
                 return;
             }
         };
 
-        tracing::info!(address = %addr, "obs-now-playing-api HTTP server listening");
+        let bound_addr = listener
+            .local_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| addr.clone());
+        set_server_status(&server_status, ServerStatus::Listening(bound_addr.clone()));
+        tracing::info!(address = %bound_addr, "obs-now-playing-api HTTP server listening");
 
         let router = build_router(state);
         let shutdown = cancel.cancelled_owned();
@@ -168,6 +297,7 @@ fn start_plugin() -> bool {
 
     let config_lock = Arc::new(RwLock::new(initial_config));
     let detected_players = Arc::new(RwLock::new(Vec::new()));
+    let server_status = Arc::new(RwLock::new(ServerStatus::Starting));
     let poll_gen = Arc::new((Mutex::new(0u64), Condvar::new()));
 
     let state = AppState {
@@ -207,6 +337,7 @@ fn start_plugin() -> bool {
 
     let http_host = active_bind.0.clone();
     let http_port = active_bind.1;
+    let http_status = server_status.clone();
     let http_cancel = cancel.clone();
     let http_thread = match thread::Builder::new()
         .name("obs-now-playing-http".to_string())
@@ -215,12 +346,20 @@ fn start_plugin() -> bool {
                 http_host,
                 http_port,
                 state,
+                http_status,
                 http_cancel,
                 CompletionSignal(http_done_tx),
             );
         }) {
         Ok(handle) => Some(handle),
         Err(err) => {
+            set_server_status(
+                &server_status,
+                ServerStatus::BindFailed {
+                    address: config::format_bind_address(&active_bind.0, active_bind.1),
+                    error: err.to_string(),
+                },
+            );
             tracing::error!(error = %err, "Failed to spawn HTTP server thread");
             None
         }
@@ -261,6 +400,7 @@ fn start_plugin() -> bool {
         config: config_lock,
         detected_players,
         active_bind,
+        server_status,
         refresh_fn,
         config_changed_fn,
     });
