@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod config;
 pub mod media;
 pub(crate) mod obs_ffi;
@@ -6,7 +7,7 @@ pub mod server;
 
 use config::Config;
 use media::{ArtworkCache, TrackHistory, TrackInfo};
-use obs_ui::{ObsUiHandle, UiSharedContext};
+use obs_ui::{ActionStatus, ObsUiHandle, UiSharedContext};
 use server::{build_router, AppState};
 use std::ffi::{c_char, c_void};
 use std::panic::{self, AssertUnwindSafe};
@@ -610,6 +611,7 @@ fn start_plugin() -> bool {
         detected_players,
         active_bind,
         server_status,
+        action_status: Arc::new(RwLock::new(ActionStatus::default())),
         refresh_fn,
         config_changed_fn,
         rebind_fn,
