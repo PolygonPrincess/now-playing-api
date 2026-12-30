@@ -11,9 +11,10 @@ No Python scripts, no `/proc` polling, no shell wrappers, and no hardcoded media
   - **Linux**: MPRIS2 over D-Bus (`org.mpris.MediaPlayer2.*`) — works with Spotify, Strawberry, VLC, Cider, Firefox/Chromium, mpv, etc.
   - **Windows**: Windows System Media Transport Controls (SMTC) — works with Spotify, Apple Music, browsers, Foobar2000, VLC, etc., including in-memory album art thumbnails.
   - **macOS**: JXA / `osascript` integration for Music.app and Spotify.
-- **Zero-config by default**: Works out of the box on `http://127.0.0.1:8080`.
+- **Zero-config by default**: Works out of the box on `http://127.0.0.1:8080`, with live host/port rebinding from the OBS settings dialog (no restart required).
+- **Real-time SSE + REST API**: Pushes instant track updates over `GET /api/events` (Server-Sent Events) alongside `GET /api/now-playing`, `GET /api/players`, and `GET /api/history`.
 - **Cached album art proxy**: Serves local `file://` artwork and in-memory SMTC thumbnails via `/album-art/{hash}` with CORS headers enabled.
-- **Ready-to-use overlay**: Includes [`examples/overlay.html`](examples/overlay.html) for instant testing in an OBS Browser Source.
+- **URL-customizable overlay**: Includes [`examples/overlay.html`](examples/overlay.html) served at `/overlay` with query-parameter theming (`theme`, `accent`, `hide`, `pauseHide`, `marquee`) and SSE-first updates.
 
 ---
 
@@ -21,9 +22,32 @@ No Python scripts, no `/proc` polling, no shell wrappers, and no hardcoded media
 
 **Minimum requirement:** **OBS Studio 33.0+**
 
-Download the release archive for your OS and extract it into your OBS Studio plugins directory:
+### Recommended Installers
 
-### Linux (`obs-now-playing-api-linux-x86_64.tar.gz`)
+- **Windows (`obs-now-playing-api-windows-x64-installer.exe`)**:
+  Run the Inno Setup wizard. Standard installs target `C:\ProgramData\obs-studio\plugins\obs-now-playing-api`. Portable OBS users can select `<portable-root>\plugins\obs-now-playing-api` on the destination page without elevation.
+  *Note: Because the installer is unsigned, Windows SmartScreen may show a prompt; click **More info → Run anyway**.*
+- **macOS (`obs-now-playing-api-macos-universal.pkg`)**:
+  Double-click the `.pkg` to install `obs-now-playing-api.plugin` into `~/Library/Application Support/obs-studio/plugins/` (no root password required).
+  *Note: Because the `.pkg` is unsigned/ad-hoc signed, Gatekeeper may block double-clicking; right-click (Control-click) the `.pkg` and choose **Open**, or allow it in **System Settings → Privacy & Security**.*
+- **Linux Universal Installer (`obs-now-playing-api-linux-x86_64-installer.sh`)**:
+  No `sudo` required. Auto-detects native and Flatpak OBS Studio installations:
+  ```bash
+  chmod +x obs-now-playing-api-linux-x86_64-installer.sh
+  ./obs-now-playing-api-linux-x86_64-installer.sh
+  ```
+  Useful flags: `--native`, `--flatpak`, `--all`, `--portable <plugins_dir>`, `--uninstall` (preserves `config.toml`), `-y` / `--yes`.
+- **Debian / Ubuntu (`obs-now-playing-api-linux-x86_64.deb`)**:
+  Installs into `/usr/lib/x86_64-linux-gnu/obs-modules/plugins/` and `/usr/share/obs/obs-modules/plugins/obs-now-playing-api/`:
+  ```bash
+  sudo apt install ./obs-now-playing-api-linux-x86_64.deb
+  ```
+
+### Portable & Manual Installs
+
+Download the flat archive for your OS and extract it into your OBS Studio plugins directory:
+
+#### Linux (`obs-now-playing-api-linux-x86_64.tar.gz`)
 
 The archive uses the flat OBS 33.0+ plugin layout:
 
@@ -96,10 +120,7 @@ The plugin works out of the box with zero configuration.
 
 ### In-OBS Settings UI (`Tools → Now Playing API Settings`)
 
-Open **Tools → Now Playing API Settings** in OBS Studio to view the overlay URL, inspect detected media players (with a **Refresh players** button), and edit settings directly. Changes are saved to `config.toml`:
-
-- **Hot-reloaded immediately:** `interval`, `ignore_browsers`, `prefer_dedicated_players`, `ignored_players`
-- **Requires OBS restart:** `host`, `port`
+Open **Tools → Now Playing API Settings** in OBS Studio to view the overlay URL, inspect detected media players (with a **Refresh players** button), and edit settings directly. All changes are saved to `config.toml` and applied immediately without restarting OBS Studio, including changing **HTTP host** or **HTTP port** (live rebind).
 
 ### Manual `config.toml`
 
@@ -114,17 +135,25 @@ Settings are persisted at:
 host = "127.0.0.1"
 port = 8080
 interval = 1.0 # Poll interval in seconds (0.1..=60.0)
+allowed_players = [] # Case-insensitive substrings to pin/allow only matching players (empty = allow all)
 ignored_players = [] # Case-insensitive substrings (e.g., ["vlc", "mpv"])
 ignore_browsers = false # Ignore all web browsers without listing each one (keeps Electron apps like Spotify/Cider)
 prefer_dedicated_players = true # Prioritize dedicated players over browsers when both are playing
 ```
 
-- **`prefer_dedicated_players` (`true` by default):** Dedicated media players (e.g., Strawberry, Sidra, Spotify Desktop, Cider, VLC) take priority over web browsers when both are playing. If no dedicated player is actively playing (e.g., only a YouTube Music browser tab is playing), the browser still populates the overlay.
-- **`ignore_browsers` (`false` by default):** Ignores web browsers automatically while preserving Electron-based desktop music players whose D-Bus bus name contains `chromium`.
+**Player filtering precedence:**
+1. Explicit `ignored_players` always excludes a player.
+2. If `allowed_players` is non-empty, only matching players are eligible (an explicit allowlist match overrides `ignore_browsers`, allowing you to pin a browser).
+3. If `allowed_players` is empty, `ignore_browsers` excludes web browsers while preserving Electron desktop music apps (e.g. Spotify, Cider).
+4. `prefer_dedicated_players` (`true` by default) ranks dedicated players above browsers among eligible candidates.
 
 ---
 
 ## HTTP API
+
+### `GET /api/events` (Server-Sent Events)
+
+Real-time `text/event-stream` (`Cache-Control: no-cache`, `Access-Control-Allow-Origin: *`) that immediately emits the current `TrackInfo` JSON snapshot on connect, then pushes updates whenever track metadata, status, or playback position changes, with 15s keep-alive comments.
 
 ### `GET /api/now-playing`
 
@@ -150,6 +179,14 @@ Returns `200 OK` with `Content-Type: application/json`, `Access-Control-Allow-Or
 - `progress` is clamped to `0.0..=100.0`.
 - `status` is `"Playing"`, `"Paused"`, or `"Stopped"`.
 
+### `GET /api/players`
+
+Returns `200 OK` JSON array (`Cache-Control: no-store`) of currently detected media players, including `name`, `id`, `status`, `isBrowser`, `ignored`, `allowed`, and `active`.
+
+### `GET /api/history`
+
+Returns `200 OK` JSON array (`Cache-Control: no-store`) of up to 20 recently played tracks from the current session (newest first), with `artist`, `title`, `album`, `artUrl`, `player`, `length`, and `playedAt`.
+
 ### `GET /album-art/{hash}`
 
 Serves cached album artwork (`image/png`, `image/jpeg`, `image/webp`, or `image/gif`) with `Cache-Control: public, max-age=3600` and `Access-Control-Allow-Origin: *`. Returns `404` JSON `{"error": "Album art not found"}` if not in cache.
@@ -163,8 +200,22 @@ Serves the built-in example overlay HTML (`text/html; charset=utf-8`) and its fa
 ## Using the Example Overlay
 
 1. In OBS Studio, add a **Browser** source.
-2. Leave **Local file** unchecked and set **URL** to `http://127.0.0.1:8080/overlay` (adjust host/port if customized in `config.toml`).
+2. Leave **Local file** unchecked and set **URL** to `http://127.0.0.1:8080/overlay` (adjust host/port if customized in **Tools → Now Playing API Settings**).
 3. Set **Width** to `420` and **Height** to `136`.
+
+### Overlay URL Query Parameters
+
+Customize the built-in `/overlay` without editing HTML by appending query parameters:
+
+- `theme`: `dark` (default), `light`, or `transparent`
+- `accent`: hex color for the progress bar (e.g. `1DB954` or `%231DB954`)
+- `hide`: comma-separated elements to hide: `album`, `progress`, `player`, `status`, `art`, `artist`
+- `pauseHide`: seconds to wait before hiding the card when paused (e.g. `10`)
+- `marquee`: `1` (default, scrolls overflowing title/artist) or `0` (ellipsis)
+
+Examples:
+- `http://127.0.0.1:8080/overlay?theme=light&accent=1DB954`
+- `http://127.0.0.1:8080/overlay?theme=transparent&hide=album,status&pauseHide=10`
 
 ---
 

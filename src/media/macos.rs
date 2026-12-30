@@ -1,7 +1,7 @@
 use super::{
-    compute_progress, current_unix_timestamp, is_browser_identity, resolve_art_url,
-    should_ignore_player, ArtworkCache, DetectedPlayer, MediaBackend, PlayerCandidate,
-    PlayerSelector, PollResult, TrackInfo,
+    compute_progress, current_unix_timestamp, is_browser_identity, is_player_allowed,
+    is_player_excluded_as_ignored, resolve_art_url, ArtworkCache, DetectedPlayer, MediaBackend,
+    PlayerCandidate, PlayerSelector, PollResult, TrackInfo,
 };
 use crate::config::Config;
 use serde::Deserialize;
@@ -182,7 +182,8 @@ impl MediaBackend for MacOsBackend {
         let mut candidates: Vec<PlayerCandidate<JxaCandidate>> = Vec::new();
 
         for c in raw_candidates {
-            let ignored = should_ignore_player(&c.player, &c.player, config);
+            let ignored = is_player_excluded_as_ignored(&c.player, &c.player, config);
+            let allowed = is_player_allowed(&c.player, &c.player, &config.allowed_players);
             let is_browser = is_browser_identity(&c.player, &c.player);
             let is_playing_opt = match c.status.as_str() {
                 "Playing" => Some(true),
@@ -196,10 +197,11 @@ impl MediaBackend for MacOsBackend {
                 status: c.status.clone(),
                 is_browser,
                 ignored,
+                allowed,
                 active: false,
             });
 
-            if ignored {
+            if ignored || !allowed {
                 continue;
             }
             let Some(is_playing) = is_playing_opt else {

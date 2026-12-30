@@ -1,7 +1,7 @@
 use super::{
     compute_progress, current_unix_timestamp, infer_browser_website, is_browser_identity,
-    resolve_art_url, should_ignore_player, ArtworkCache, DetectedPlayer, MediaBackend,
-    PlayerCandidate, PlayerSelector, PollResult, TrackInfo,
+    is_player_allowed, is_player_excluded_as_ignored, resolve_art_url, ArtworkCache,
+    DetectedPlayer, MediaBackend, PlayerCandidate, PlayerSelector, PollResult, TrackInfo,
 };
 use crate::config::Config;
 use mpris::{PlaybackStatus, Player, PlayerFinder};
@@ -86,7 +86,8 @@ impl MediaBackend for LinuxBackend {
         for player in players {
             let bus_name = player.bus_name().to_string();
             let name = display_player_name(&player);
-            let ignored = should_ignore_player(player.identity(), &bus_name, config);
+            let ignored = is_player_excluded_as_ignored(player.identity(), &bus_name, config);
+            let allowed = is_player_allowed(player.identity(), &bus_name, &config.allowed_players);
             let is_browser = is_browser_identity(player.identity(), &bus_name);
 
             let (status_str, is_playing_opt) = match player.get_playback_status() {
@@ -102,10 +103,11 @@ impl MediaBackend for LinuxBackend {
                 status: status_str.to_string(),
                 is_browser,
                 ignored,
+                allowed,
                 active: false,
             });
 
-            if ignored {
+            if ignored || !allowed {
                 continue;
             }
             let Some(is_playing) = is_playing_opt else {

@@ -1,6 +1,6 @@
 [package]
 name = "obs-now-playing-api"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Cross-platform, player-agnostic native Rust OBS Studio plugin exposing current track metadata and album art over HTTP"
@@ -14,7 +14,9 @@ crate-type = ["cdylib"]
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "fs", "macros"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = "0.7"
+futures-core = "0.3"
 tower-http = { version = "0.6", features = ["cors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

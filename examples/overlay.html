@@ -43,6 +43,111 @@
       transform: translateY(0);
     }
 
+    /* Themes */
+    .card.theme-light {
+      background: rgba(248, 250, 252, 0.92);
+      border-color: rgba(15, 23, 42, 0.12);
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+      color: #0f172a;
+    }
+
+    .card.theme-light .art-wrap {
+      background: rgba(15, 23, 42, 0.06);
+    }
+
+    .card.theme-light .art-fallback {
+      filter: none;
+      opacity: 0.45;
+    }
+
+    .card.theme-light .status-badge {
+      background: rgba(15, 23, 42, 0.08);
+      border-color: rgba(15, 23, 42, 0.10);
+      color: rgba(15, 23, 42, 0.88);
+    }
+
+    .card.theme-light .status-badge.paused {
+      background: rgba(15, 23, 42, 0.04);
+      border-color: rgba(15, 23, 42, 0.06);
+      color: rgba(15, 23, 42, 0.55);
+    }
+
+    .card.theme-light .player-badge {
+      color: rgba(15, 23, 42, 0.85);
+    }
+
+    .card.theme-light .player-badge.is-icon {
+      background: rgba(15, 23, 42, 0.07);
+    }
+
+    .card.theme-light .player-badge.is-text {
+      color: rgba(15, 23, 42, 0.72);
+      background: rgba(15, 23, 42, 0.07);
+    }
+
+    .card.theme-light .title {
+      color: #0f172a;
+    }
+
+    .card.theme-light .artist {
+      color: rgba(15, 23, 42, 0.78);
+    }
+
+    .card.theme-light .album {
+      color: rgba(15, 23, 42, 0.58);
+    }
+
+    .card.theme-light .progress-track {
+      background: rgba(15, 23, 42, 0.12);
+    }
+
+    .card.theme-light .time-row {
+      color: rgba(15, 23, 42, 0.62);
+    }
+
+    .card.theme-transparent {
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
+
+    .card.theme-transparent .title,
+    .card.theme-transparent .artist,
+    .card.theme-transparent .album,
+    .card.theme-transparent .time-row {
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.78);
+    }
+
+    /* Element visibility via ?hide= */
+    .card.hide-art .art-wrap {
+      display: none;
+    }
+
+    .card.hide-status .status-badge {
+      display: none;
+    }
+
+    .card.hide-player .player-badge {
+      display: none;
+    }
+
+    .card.hide-status.hide-player .top-row {
+      display: none;
+    }
+
+    .card.hide-artist .artist {
+      display: none;
+    }
+
+    .card.hide-album .album {
+      display: none;
+    }
+
+    .card.hide-progress .progress-section,
+    .progress-section.no-length {
+      display: none;
+    }
+
     .art-wrap {
       position: relative;
       width: 108px;
@@ -181,8 +286,35 @@
       text-overflow: ellipsis;
     }
 
-    .artist:empty {
+    .artist.is-empty {
       display: none;
+    }
+
+    .marquee-active {
+      text-overflow: clip;
+    }
+
+    .marquee-text {
+      display: inline-block;
+      min-width: 100%;
+    }
+
+    .marquee-active .marquee-text {
+      min-width: auto;
+      will-change: transform;
+      animation: marquee-scroll var(--marquee-duration, 10s) ease-in-out infinite;
+    }
+
+    @keyframes marquee-scroll {
+      0%, 18% {
+        transform: translateX(0);
+      }
+      45%, 63% {
+        transform: translateX(var(--marquee-distance, 0px));
+      }
+      90%, 100% {
+        transform: translateX(0);
+      }
     }
 
     .album {
@@ -217,7 +349,7 @@
       width: 0%;
       height: 100%;
       border-radius: 999px;
-      background: linear-gradient(90deg, #7c5cff, #38bdf8);
+      background: var(--accent, linear-gradient(90deg, #7c5cff, #38bdf8));
       transition: width 250ms linear;
     }
 
@@ -248,8 +380,8 @@
       </div>
 
       <div class="track-info">
-        <div id="title" class="title"></div>
-        <div id="artist" class="artist"></div>
+        <div id="title" class="title"><span class="marquee-text"></span></div>
+        <div id="artist" class="artist is-empty"><span class="marquee-text"></span></div>
         <div id="album" class="album"></div>
       </div>
 
@@ -273,7 +405,10 @@
           ? window.location.origin
           : "http://127.0.0.1:8080";
       const ENDPOINT = API_BASE + "/api/now-playing";
+      const EVENTS_ENDPOINT = API_BASE + "/api/events";
       const DEFAULT_INTERVAL_MS = 1000;
+      const HIDE_TOKENS = new Set(["album", "progress", "player", "status", "art", "artist"]);
+      const HEX_COLOR_RE = /^#?[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/;
 
       const cardEl = document.getElementById("card");
       const artEl = document.getElementById("art");
@@ -281,15 +416,59 @@
       const statusEl = document.getElementById("status");
       const playerEl = document.getElementById("player");
       const titleEl = document.getElementById("title");
+      const titleTextEl = titleEl.querySelector(".marquee-text");
       const artistEl = document.getElementById("artist");
+      const artistTextEl = artistEl.querySelector(".marquee-text");
       const albumEl = document.getElementById("album");
       const progressSectionEl = document.querySelector(".progress-section");
       const progressEl = document.getElementById("progress");
       const positionEl = document.getElementById("position");
       const lengthEl = document.getElementById("length");
 
+      const params = new URLSearchParams(window.location.search);
+      const themeParam = (params.get("theme") || "dark").trim().toLowerCase();
+      if (themeParam === "light" || themeParam === "transparent") {
+        cardEl.classList.add("theme-" + themeParam);
+      }
+
+      const accentParam = (params.get("accent") || "").trim();
+      if (HEX_COLOR_RE.test(accentParam)) {
+        const normalizedAccent = accentParam.startsWith("#") ? accentParam : "#" + accentParam;
+        cardEl.style.setProperty("--accent", normalizedAccent);
+      }
+
+      const hideParam = params.get("hide") || "";
+      if (hideParam) {
+        for (const rawToken of hideParam.split(",")) {
+          const token = rawToken.trim().toLowerCase();
+          if (HIDE_TOKENS.has(token)) {
+            cardEl.classList.add("hide-" + token);
+          }
+        }
+      }
+
+      const pauseHideRaw = params.get("pauseHide");
+      let pauseHideMs = null;
+      if (pauseHideRaw !== null && pauseHideRaw.trim() !== "") {
+        const parsedPauseHide = Number(pauseHideRaw);
+        if (Number.isFinite(parsedPauseHide) && parsedPauseHide >= 0) {
+          pauseHideMs = parsedPauseHide * 1000;
+        }
+      }
+
+      const marqueeParam = (params.get("marquee") || "1").trim();
+      const marqueeEnabled = marqueeParam !== "0" && marqueeParam.toLowerCase() !== "false";
+
       let currentArtSrc = "";
       let currentPlayerKey = null;
+      let lastTitleText = null;
+      let lastArtistText = null;
+      let pauseHideTimer = null;
+      let pausedHidden = false;
+      let pollTimer = null;
+      let pollIntervalMs = DEFAULT_INTERVAL_MS;
+      let eventSource = null;
+      let sseReconnectTimer = null;
 
       const UNAMBIGUOUS_BROWSERS = [
         "firefox",
@@ -505,8 +684,40 @@
         return `${mins}:${pad2(secs)}`;
       }
 
+      function clearPauseHideTimer() {
+        if (pauseHideTimer !== null) {
+          clearTimeout(pauseHideTimer);
+          pauseHideTimer = null;
+        }
+      }
+
+      function updateMarquee(containerEl, textEl, text, lastText) {
+        if (text === lastText) {
+          return lastText;
+        }
+        textEl.textContent = text;
+        containerEl.classList.remove("marquee-active");
+        containerEl.style.removeProperty("--marquee-distance");
+        containerEl.style.removeProperty("--marquee-duration");
+
+        if (marqueeEnabled && text) {
+          const overflow = textEl.scrollWidth - containerEl.clientWidth;
+          if (overflow > 2) {
+            const durationSecs = Math.max(6, Math.min(24, 4 + overflow / 24));
+            containerEl.style.setProperty("--marquee-distance", `-${overflow}px`);
+            containerEl.style.setProperty("--marquee-duration", `${durationSecs.toFixed(1)}s`);
+            void containerEl.offsetWidth;
+            containerEl.classList.add("marquee-active");
+          }
+        }
+
+        return text;
+      }
+
       function render(data) {
         if (!data || data.status === "Stopped") {
+          clearPauseHideTimer();
+          pausedHidden = false;
           cardEl.classList.remove("visible");
           return;
         }
@@ -530,13 +741,14 @@
           }
         }
 
-        titleEl.textContent = displayTitle;
-        artistEl.textContent = displayArtist;
+        artistEl.classList.toggle("is-empty", !displayArtist);
+        lastTitleText = updateMarquee(titleEl, titleTextEl, displayTitle, lastTitleText);
+        lastArtistText = updateMarquee(artistEl, artistTextEl, displayArtist, lastArtistText);
         albumEl.textContent = data.album ? String(data.album) : "";
 
         const hasLength = Number(data.length) > 0;
         if (progressSectionEl) {
-          progressSectionEl.style.display = hasLength ? "" : "none";
+          progressSectionEl.classList.toggle("no-length", !hasLength);
         }
         const pct = Math.max(0, Math.min(100, Number(data.progress) || 0));
         progressEl.style.width = pct.toFixed(2) + "%";
@@ -555,31 +767,112 @@
           }
         }
 
+        if (pauseHideMs !== null && statusText === "Paused") {
+          if (!pausedHidden && pauseHideTimer === null) {
+            if (pauseHideMs === 0) {
+              pausedHidden = true;
+              cardEl.classList.remove("visible");
+              return;
+            }
+            pauseHideTimer = setTimeout(() => {
+              pauseHideTimer = null;
+              pausedHidden = true;
+              cardEl.classList.remove("visible");
+            }, pauseHideMs);
+          }
+          if (pausedHidden) {
+            cardEl.classList.remove("visible");
+            return;
+          }
+        } else {
+          clearPauseHideTimer();
+          pausedHidden = false;
+        }
+
         cardEl.classList.add("visible");
       }
 
-      async function poll() {
-        let nextDelay = DEFAULT_INTERVAL_MS;
+      function stopPolling() {
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      async function pollOnce() {
+        pollTimer = null;
         try {
           const response = await fetch(ENDPOINT, { cache: "no-store" });
           if (response.ok) {
             const data = await response.json();
-            render(data);
             const serverInterval = Number(data.updateInterval);
             if (Number.isFinite(serverInterval) && serverInterval >= 100) {
-              nextDelay = serverInterval;
+              pollIntervalMs = serverInterval;
             }
+            render(data);
           } else {
+            clearPauseHideTimer();
+            pausedHidden = false;
             cardEl.classList.remove("visible");
           }
         } catch (_) {
+          clearPauseHideTimer();
+          pausedHidden = false;
           cardEl.classList.remove("visible");
         } finally {
-          setTimeout(poll, nextDelay);
+          if (!eventSource || eventSource.readyState !== EventSource.OPEN) {
+            pollTimer = setTimeout(pollOnce, pollIntervalMs);
+          }
         }
       }
 
-      poll();
+      function startPolling() {
+        if (pollTimer === null) {
+          pollOnce();
+        }
+      }
+
+      function connectEvents() {
+        if (typeof EventSource === "undefined") {
+          startPolling();
+          return;
+        }
+        if (sseReconnectTimer !== null) {
+          clearTimeout(sseReconnectTimer);
+          sseReconnectTimer = null;
+        }
+        if (eventSource) {
+          eventSource.close();
+        }
+
+        eventSource = new EventSource(EVENTS_ENDPOINT);
+        eventSource.onopen = () => {
+          stopPolling();
+        };
+        eventSource.onmessage = (event) => {
+          stopPolling();
+          try {
+            const data = JSON.parse(event.data);
+            const serverInterval = Number(data.updateInterval);
+            if (Number.isFinite(serverInterval) && serverInterval >= 100) {
+              pollIntervalMs = serverInterval;
+            }
+            render(data);
+          } catch (_) {}
+        };
+        eventSource.onerror = () => {
+          startPolling();
+          if (eventSource && eventSource.readyState === EventSource.CLOSED) {
+            eventSource.close();
+            eventSource = null;
+            if (sseReconnectTimer === null) {
+              sseReconnectTimer = setTimeout(connectEvents, 3000);
+            }
+          }
+        };
+      }
+
+      connectEvents();
     })();
   </script>
 </body>

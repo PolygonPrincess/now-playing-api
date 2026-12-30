@@ -1,8 +1,8 @@
 use super::{
     compute_progress, current_unix_timestamp, current_winrt_universal_time,
-    extrapolate_smtc_position, infer_browser_website, is_browser_identity, should_ignore_player,
-    ArtworkCache, DetectedPlayer, MediaBackend, PlayerCandidate, PlayerSelector, PollResult,
-    TrackInfo, HUNDRED_NS_PER_SEC,
+    extrapolate_smtc_position, infer_browser_website, is_browser_identity, is_player_allowed,
+    is_player_excluded_as_ignored, ArtworkCache, DetectedPlayer, MediaBackend, PlayerCandidate,
+    PlayerSelector, PollResult, TrackInfo, HUNDRED_NS_PER_SEC,
 };
 use crate::config::Config;
 use windows::Media::Control::{
@@ -157,7 +157,8 @@ impl MediaBackend for WindowsBackend {
                 .map(|s| s.to_string_lossy())
                 .unwrap_or_default();
             let normalized = normalize_app_name(&raw_id);
-            let ignored = should_ignore_player(&normalized, &raw_id, config);
+            let ignored = is_player_excluded_as_ignored(&normalized, &raw_id, config);
+            let allowed = is_player_allowed(&normalized, &raw_id, &config.allowed_players);
             let is_browser = is_browser_identity(&normalized, &raw_id);
 
             let playback_info = session.GetPlaybackInfo().ok();
@@ -188,10 +189,11 @@ impl MediaBackend for WindowsBackend {
                 status: status_str.to_string(),
                 is_browser,
                 ignored,
+                allowed,
                 active: false,
             });
 
-            if ignored {
+            if ignored || !allowed {
                 continue;
             }
             let Some(is_playing) = is_playing_opt else {

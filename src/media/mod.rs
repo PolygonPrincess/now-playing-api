@@ -16,6 +16,7 @@ mod macos;
 mod windows;
 
 const MAX_CACHED_ART_ENTRIES: usize = 64;
+pub const MAX_HISTORY_ENTRIES: usize = 20;
 pub const HUNDRED_NS_PER_SEC: f64 = 10_000_000.0;
 const UNIX_TO_WINRT_SECS: i64 = 11_644_473_600;
 
@@ -312,11 +313,65 @@ pub fn is_browser_identity(identity: &str, secondary_id: &str) -> bool {
     }
 }
 
-/// Returns true if a player should be ignored based on `config.ignored_players`
-/// or `config.ignore_browsers`.
+/// Returns true if `allowed_players` contains at least one non-empty pattern.
+pub fn has_allowlist(allowed_players: &[String]) -> bool {
+    allowed_players.iter().any(|p| !p.trim().is_empty())
+}
+
+/// Returns true when `allowed_players` is empty (or contains only whitespace),
+/// or when any non-empty entry matches `identity` or `secondary_id` as a
+/// case-insensitive substring.
+pub fn is_player_allowed(
+    identity: &str,
+    secondary_id: &str,
+    allowed_players: &[String],
+) -> bool {
+    if !has_allowlist(allowed_players) {
+        return true;
+    }
+
+    let id_lower = identity.to_lowercase();
+    let sec_lower = secondary_id.to_lowercase();
+
+    allowed_players.iter().any(|pattern| {
+        let p = pattern.trim().to_lowercase();
+        !p.is_empty() && (id_lower.contains(&p) || sec_lower.contains(&p))
+    })
+}
+
+/// Returns true if a player is excluded due to `ignored_players` or `ignore_browsers`
+/// (excluding players that are only filtered out because `allowed_players` is non-empty).
+/// Note: when `allowed_players` is non-empty, `ignore_browsers` does not mark players as ignored.
+pub fn is_player_excluded_as_ignored(
+    identity: &str,
+    secondary_id: &str,
+    config: &Config,
+) -> bool {
+    if is_player_ignored(identity, secondary_id, &config.ignored_players) {
+        return true;
+    }
+    if !has_allowlist(&config.allowed_players)
+        && config.ignore_browsers
+        && is_browser_identity(identity, secondary_id)
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns true if a player should be excluded based on the 4-step precedence:
+/// 1. Explicit `ignored_players` always excludes a player.
+/// 2. If `allowed_players` is non-empty, only matching players are eligible
+///    (overriding `ignore_browsers`).
+/// 3. If `allowed_players` is empty, `ignore_browsers` excludes browser players.
 pub fn should_ignore_player(identity: &str, secondary_id: &str, config: &Config) -> bool {
-    is_player_ignored(identity, secondary_id, &config.ignored_players)
-        || (config.ignore_browsers && is_browser_identity(identity, secondary_id))
+    if is_player_ignored(identity, secondary_id, &config.ignored_players) {
+        return true;
+    }
+    if has_allowlist(&config.allowed_players) {
+        return !is_player_allowed(identity, secondary_id, &config.allowed_players);
+    }
+    config.ignore_browsers && is_browser_identity(identity, secondary_id)
 }
 
 pub struct PlayerCandidate<T> {
@@ -526,14 +581,88 @@ pub fn infer_browser_website(
     None
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct DetectedPlayer {
     pub name: String,
     pub id: String,
     pub status: String,
     pub is_browser: bool,
     pub ignored: bool,
+    pub allowed: bool,
     pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub art_url: String,
+    pub player: String,
+    pub length: f64,
+    pub played_at: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrackHistory {
+    entries: VecDeque<HistoryEntry>,
+}
+
+impl TrackHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a track into session history if it is actively playing with
+    /// non-empty metadata and differs from the most recent recorded entry.
+    pub fn record(&mut self, track: &TrackInfo) -> bool {
+        if track.status != "Playing" {
+            return false;
+        }
+        let has_title = !track.title.trim().is_empty();
+        let has_artist = !track.artist.trim().is_empty() && track.artist.trim() != "No music playing";
+        if !has_title && !has_artist {
+            return false;
+        }
+
+        if let Some(latest) = self.entries.front() {
+            if latest.player == track.player
+                && latest.artist == track.artist
+                && latest.title == track.title
+                && latest.album == track.album
+            {
+                return false;
+            }
+        }
+
+        let played_at = if track.timestamp > 0 {
+            track.timestamp
+        } else {
+            current_unix_timestamp()
+        };
+
+        self.entries.push_front(HistoryEntry {
+            artist: track.artist.clone(),
+            title: track.title.clone(),
+            album: track.album.clone(),
+            art_url: track.art_url.clone(),
+            player: track.player.clone(),
+            length: track.length,
+            played_at,
+        });
+
+        while self.entries.len() > MAX_HISTORY_ENTRIES {
+            self.entries.pop_back();
+        }
+
+        true
+    }
+
+    pub fn list(&self) -> Vec<HistoryEntry> {
+        self.entries.iter().cloned().collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -559,6 +688,8 @@ pub fn format_detected_players(players: &[DetectedPlayer]) -> String {
             }
             if p.ignored {
                 tags.push("ignored");
+            } else if !p.allowed {
+                tags.push("not in allowlist");
             }
             let suffix = if tags.is_empty() {
                 String::new()
@@ -995,6 +1126,7 @@ mod tests {
                 status: "Playing".into(),
                 is_browser: false,
                 ignored: false,
+                allowed: true,
                 active: true,
             },
             DetectedPlayer {
@@ -1003,13 +1135,176 @@ mod tests {
                 status: "Paused".into(),
                 is_browser: true,
                 ignored: true,
+                allowed: true,
+                active: false,
+            },
+            DetectedPlayer {
+                name: "vlc".into(),
+                id: "org.mpris.MediaPlayer2.vlc".into(),
+                status: "Playing".into(),
+                is_browser: false,
+                ignored: false,
+                allowed: false,
                 active: false,
             },
         ]);
         assert_eq!(
             formatted,
-            "• strawberry — Playing [active]\n• firefox — Paused [browser, ignored]"
+            "• strawberry — Playing [active]\n• firefox — Paused [browser, ignored]\n• vlc — Playing [not in allowlist]"
         );
+    }
+
+    #[test]
+    fn allowed_players_precedence_and_browser_pinning() {
+        // 1. Empty allowlist allows everything not ignored
+        assert!(is_player_allowed("Spotify", "org.mpris.MediaPlayer2.spotify", &[]));
+
+        // 2. Non-empty allowlist pins matching players
+        let mut cfg = Config {
+            allowed_players: vec!["firefox".to_string()],
+            ignore_browsers: true,
+            ..Config::default()
+        };
+        // Explicit allowlist match overrides ignore_browsers = true
+        assert!(!should_ignore_player(
+            "Mozilla Firefox",
+            "org.mpris.MediaPlayer2.firefox",
+            &cfg
+        ));
+        assert!(!is_player_excluded_as_ignored(
+            "Mozilla Firefox",
+            "org.mpris.MediaPlayer2.firefox",
+            &cfg
+        ));
+        assert!(is_player_allowed(
+            "Mozilla Firefox",
+            "org.mpris.MediaPlayer2.firefox",
+            &cfg.allowed_players
+        ));
+
+        // Non-allowlisted player is excluded by allowlist, not flagged as ignored
+        assert!(should_ignore_player(
+            "Strawberry",
+            "org.mpris.MediaPlayer2.strawberry",
+            &cfg
+        ));
+        assert!(!is_player_excluded_as_ignored(
+            "Strawberry",
+            "org.mpris.MediaPlayer2.strawberry",
+            &cfg
+        ));
+        assert!(!is_player_allowed(
+            "Strawberry",
+            "org.mpris.MediaPlayer2.strawberry",
+            &cfg.allowed_players
+        ));
+
+        // 3. Explicit ignored_players overrides allowed_players
+        cfg.ignored_players = vec!["firefox".to_string()];
+        assert!(should_ignore_player(
+            "Mozilla Firefox",
+            "org.mpris.MediaPlayer2.firefox",
+            &cfg
+        ));
+        assert!(is_player_excluded_as_ignored(
+            "Mozilla Firefox",
+            "org.mpris.MediaPlayer2.firefox",
+            &cfg
+        ));
+    }
+
+    #[test]
+    fn detected_player_serializes_camel_case_with_allowed_field() {
+        let player = DetectedPlayer {
+            name: "spotify".into(),
+            id: "org.mpris.MediaPlayer2.spotify".into(),
+            status: "Playing".into(),
+            is_browser: false,
+            ignored: false,
+            allowed: true,
+            active: true,
+        };
+        let val = serde_json::to_value(&player).unwrap();
+        assert_eq!(
+            val,
+            serde_json::json!({
+                "name": "spotify",
+                "id": "org.mpris.MediaPlayer2.spotify",
+                "status": "Playing",
+                "isBrowser": false,
+                "ignored": false,
+                "allowed": true,
+                "active": true
+            })
+        );
+    }
+
+    #[test]
+    fn track_history_records_deduplicates_and_caps_at_20() {
+        let mut history = TrackHistory::new();
+
+        // Stopped or empty tracks are not recorded
+        assert!(!history.record(&TrackInfo::stopped(1000)));
+        assert!(!history.record(&TrackInfo {
+            status: "Paused".to_string(),
+            title: "Paused Song".to_string(),
+            artist: "Artist".to_string(),
+            ..TrackInfo::stopped(1000)
+        }));
+        assert!(!history.record(&TrackInfo {
+            status: "Playing".to_string(),
+            title: "   ".to_string(),
+            artist: "No music playing".to_string(),
+            ..TrackInfo::stopped(1000)
+        }));
+        assert!(history.list().is_empty());
+
+        // Playing track is recorded
+        let t1 = TrackInfo {
+            artist: "Daft Punk".to_string(),
+            title: "Voyager".to_string(),
+            album: "Discovery".to_string(),
+            status: "Playing".to_string(),
+            position: 10.0,
+            length: 227.0,
+            progress: 4.4,
+            art_url: "/album-art/1".to_string(),
+            update_interval: 1000,
+            timestamp: 1700000001,
+            player: "spotify".to_string(),
+        };
+        assert!(history.record(&t1));
+        assert_eq!(history.list().len(), 1);
+
+        // Consecutive poll / position update / pause-resume of same track is deduplicated
+        let mut t1_later = t1.clone();
+        t1_later.position = 25.0;
+        t1_later.timestamp = 1700000016;
+        assert!(!history.record(&t1_later));
+        assert_eq!(history.list().len(), 1);
+
+        // Cap at MAX_HISTORY_ENTRIES (20), newest first
+        for i in 2..=25 {
+            let track = TrackInfo {
+                artist: format!("Artist {i}"),
+                title: format!("Track {i}"),
+                album: format!("Album {i}"),
+                status: "Playing".to_string(),
+                position: 0.0,
+                length: 180.0,
+                progress: 0.0,
+                art_url: String::new(),
+                update_interval: 1000,
+                timestamp: 1700000000 + i as u64,
+                player: "spotify".to_string(),
+            };
+            assert!(history.record(&track));
+        }
+
+        let entries = history.list();
+        assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(entries[0].title, "Track 25");
+        assert_eq!(entries[19].title, "Track 6");
     }
 
     #[test]

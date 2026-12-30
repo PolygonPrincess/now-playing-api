@@ -26,11 +26,12 @@ const PROP_DETECTED_PLAYERS: &[u8] = b"detected_players\0";
 const PROP_REFRESH_PLAYERS: &[u8] = b"refresh_players\0";
 const PROP_IGNORE_BROWSERS: &[u8] = b"ignore_browsers\0";
 const PROP_PREFER_DEDICATED: &[u8] = b"prefer_dedicated_players\0";
+const PROP_ALLOWED_PLAYERS: &[u8] = b"allowed_players\0";
 const PROP_IGNORED_PLAYERS: &[u8] = b"ignored_players\0";
 const PROP_INTERVAL: &[u8] = b"interval\0";
 const PROP_HOST: &[u8] = b"host\0";
 const PROP_PORT: &[u8] = b"port\0";
-const PROP_RESTART_NOTE: &[u8] = b"restart_note\0";
+const PROP_LIVE_REBIND_NOTE: &[u8] = b"live_rebind_note\0";
 const KEY_VALUE: &[u8] = b"value\0";
 
 #[repr(C)]
@@ -207,10 +208,15 @@ impl ObsApi {
 pub struct UiSharedContext {
     pub config: Arc<RwLock<Config>>,
     pub detected_players: Arc<RwLock<Vec<DetectedPlayer>>>,
-    pub active_bind: (String, u16),
+    pub active_bind: Arc<RwLock<(String, u16)>>,
     pub server_status: Arc<RwLock<ServerStatus>>,
     pub refresh_fn: Arc<dyn Fn() + Send + Sync>,
     pub config_changed_fn: Arc<dyn Fn() + Send + Sync>,
+    pub rebind_fn: Arc<dyn Fn(String, u16) + Send + Sync>,
+}
+
+struct SourceInstance {
+    source: *mut c_void,
 }
 
 static OBS_API: OnceLock<ObsApi> = OnceLock::new();
@@ -296,12 +302,68 @@ pub(crate) fn format_server_status_ui(
 }
 
 fn current_server_status_ui(ctx: &UiSharedContext) -> (String, u32) {
+    let active_bind = ctx
+        .active_bind
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
     let status = ctx
         .server_status
         .read()
         .map(|g| g.clone())
         .unwrap_or(ServerStatus::Starting);
-    format_server_status_ui(&ctx.active_bind, &status)
+    format_server_status_ui(&active_bind, &status)
+}
+
+unsafe fn read_string_array(api: &ObsApi, settings: *mut c_void, prop: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let arr = (api.obs_data_get_array)(settings, prop.as_ptr() as *const c_char);
+    if arr.is_null() {
+        return out;
+    }
+    let count = (api.obs_data_array_count)(arr);
+    for i in 0..count {
+        let item = (api.obs_data_array_item)(arr, i);
+        if !item.is_null() {
+            let val_ptr = (api.obs_data_get_string)(item, KEY_VALUE.as_ptr() as *const c_char);
+            if !val_ptr.is_null() {
+                let s = CStr::from_ptr(val_ptr).to_string_lossy().trim().to_string();
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+            (api.obs_data_release)(item);
+        }
+    }
+    (api.obs_data_array_release)(arr);
+    out
+}
+
+unsafe fn write_string_array(
+    api: &ObsApi,
+    data: *mut c_void,
+    prop: &[u8],
+    entries: &[String],
+) {
+    let arr = (api.obs_data_array_create)();
+    if arr.is_null() {
+        return;
+    }
+    for entry in entries {
+        let item = (api.obs_data_create)();
+        if !item.is_null() {
+            let entry_c = to_c_string_lossy(entry);
+            (api.obs_data_set_string)(
+                item,
+                KEY_VALUE.as_ptr() as *const c_char,
+                entry_c.as_ptr(),
+            );
+            (api.obs_data_array_push_back)(arr, item);
+            (api.obs_data_release)(item);
+        }
+    }
+    (api.obs_data_set_array)(data, prop.as_ptr() as *const c_char, arr);
+    (api.obs_data_array_release)(arr);
 }
 
 unsafe extern "C" fn source_get_name(_type_data: *mut c_void) -> *const c_char {
@@ -309,9 +371,9 @@ unsafe extern "C" fn source_get_name(_type_data: *mut c_void) -> *const c_char {
         .unwrap_or(ptr::null())
 }
 
-unsafe extern "C" fn source_create(_settings: *mut c_void, _source: *mut c_void) -> *mut c_void {
+unsafe extern "C" fn source_create(_settings: *mut c_void, source: *mut c_void) -> *mut c_void {
     panic::catch_unwind(AssertUnwindSafe(|| {
-        Box::into_raw(Box::new(0u8)) as *mut c_void
+        Box::into_raw(Box::new(SourceInstance { source })) as *mut c_void
     }))
     .unwrap_or(ptr::null_mut())
 }
@@ -319,7 +381,7 @@ unsafe extern "C" fn source_create(_settings: *mut c_void, _source: *mut c_void)
 unsafe extern "C" fn source_destroy(data: *mut c_void) {
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         if !data.is_null() {
-            drop(Box::from_raw(data as *mut u8));
+            drop(Box::from_raw(data as *mut SourceInstance));
         }
     }));
 }
@@ -372,6 +434,11 @@ unsafe extern "C" fn source_get_defaults(settings: *mut c_void) {
 
         let arr = (api.obs_data_array_create)();
         if !arr.is_null() {
+            (api.obs_data_set_default_array)(
+                settings,
+                PROP_ALLOWED_PLAYERS.as_ptr() as *const c_char,
+                arr,
+            );
             (api.obs_data_set_default_array)(
                 settings,
                 PROP_IGNORED_PLAYERS.as_ptr() as *const c_char,
@@ -510,6 +577,15 @@ unsafe extern "C" fn source_get_properties(data: *mut c_void) -> *mut c_void {
 
         (api.obs_properties_add_editable_list)(
             props,
+            PROP_ALLOWED_PLAYERS.as_ptr() as *const c_char,
+            b"Allowed players / pin players (empty = allow all)\0".as_ptr() as *const c_char,
+            OBS_EDITABLE_LIST_TYPE_STRINGS,
+            ptr::null(),
+            ptr::null(),
+        );
+
+        (api.obs_properties_add_editable_list)(
+            props,
             PROP_IGNORED_PLAYERS.as_ptr() as *const c_char,
             b"Ignored players (substrings)\0".as_ptr() as *const c_char,
             OBS_EDITABLE_LIST_TYPE_STRINGS,
@@ -544,9 +620,9 @@ unsafe extern "C" fn source_get_properties(data: *mut c_void) -> *mut c_void {
 
         let p_note = (api.obs_properties_add_text)(
             props,
-            PROP_RESTART_NOTE.as_ptr() as *const c_char,
-            b"Note: Changing HTTP host or port requires restarting OBS Studio.\0".as_ptr()
-                as *const c_char,
+            PROP_LIVE_REBIND_NOTE.as_ptr() as *const c_char,
+            b"Note: Changes to HTTP host and port apply immediately without restarting OBS Studio.\0"
+                .as_ptr() as *const c_char,
             OBS_TEXT_INFO,
         );
         if !p_note.is_null() {
@@ -596,33 +672,15 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
             Config::default().port
         };
 
-        let mut ignored_players = Vec::new();
-        let arr =
-            (api.obs_data_get_array)(settings, PROP_IGNORED_PLAYERS.as_ptr() as *const c_char);
-        if !arr.is_null() {
-            let count = (api.obs_data_array_count)(arr);
-            for i in 0..count {
-                let item = (api.obs_data_array_item)(arr, i);
-                if !item.is_null() {
-                    let val_ptr =
-                        (api.obs_data_get_string)(item, KEY_VALUE.as_ptr() as *const c_char);
-                    if !val_ptr.is_null() {
-                        let s = CStr::from_ptr(val_ptr).to_string_lossy().trim().to_string();
-                        if !s.is_empty() {
-                            ignored_players.push(s);
-                        }
-                    }
-                    (api.obs_data_release)(item);
-                }
-            }
-            (api.obs_data_array_release)(arr);
-        }
+        let allowed_players = read_string_array(api, settings, PROP_ALLOWED_PLAYERS);
+        let ignored_players = read_string_array(api, settings, PROP_IGNORED_PLAYERS);
 
         let mut new_cfg = Config {
             host,
             port,
             interval,
             ignored_players,
+            allowed_players,
             ignore_browsers,
             prefer_dedicated_players,
         };
@@ -636,6 +694,27 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
             tracing::warn!(error = %err, "Failed to save config.toml from OBS Settings UI");
         } else {
             tracing::info!("Saved obs-now-playing-api settings to config.toml");
+        }
+
+        let current_bind = ctx
+            .active_bind
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| (String::new(), 0));
+        let is_listening = ctx
+            .server_status
+            .read()
+            .map(|s| matches!(*s, ServerStatus::Listening(_)))
+            .unwrap_or(false);
+
+        if current_bind != (new_cfg.host.clone(), new_cfg.port) || !is_listening {
+            (ctx.rebind_fn)(new_cfg.host.clone(), new_cfg.port);
+            let instance = &*(data as *const SourceInstance);
+            if !instance.source.is_null() {
+                if let Some(update_props) = api.obs_source_update_properties {
+                    update_props(instance.source);
+                }
+            }
         }
 
         (ctx.config_changed_fn)();
@@ -689,28 +768,8 @@ unsafe fn seed_obs_data_from_config(api: &ObsApi, cfg: &Config) -> *mut c_void {
     );
     (api.obs_data_set_int)(data, PROP_PORT.as_ptr() as *const c_char, cfg.port as i64);
 
-    let arr = (api.obs_data_array_create)();
-    if !arr.is_null() {
-        for entry in &cfg.ignored_players {
-            let item = (api.obs_data_create)();
-            if !item.is_null() {
-                let entry_c = to_c_string_lossy(entry);
-                (api.obs_data_set_string)(
-                    item,
-                    KEY_VALUE.as_ptr() as *const c_char,
-                    entry_c.as_ptr(),
-                );
-                (api.obs_data_array_push_back)(arr, item);
-                (api.obs_data_release)(item);
-            }
-        }
-        (api.obs_data_set_array)(
-            data,
-            PROP_IGNORED_PLAYERS.as_ptr() as *const c_char,
-            arr,
-        );
-        (api.obs_data_array_release)(arr);
-    }
+    write_string_array(api, data, PROP_ALLOWED_PLAYERS, &cfg.allowed_players);
+    write_string_array(api, data, PROP_IGNORED_PLAYERS, &cfg.ignored_players);
 
     data
 }

@@ -53,17 +53,49 @@ jobs:
             echo "$SYMS" | grep -q " $sym\$" || { echo "Missing exported symbol: $sym"; exit 1; }
           done
 
-      - name: Package plugin archive
+      - name: Determine release version
+        id: version
         run: |
-          mkdir -p dist/obs-now-playing-api/data/locale
-          cp target/release/libobs_now_playing_api.so dist/obs-now-playing-api/obs-now-playing-api.so
-          cp data/locale/en-US.ini dist/obs-now-playing-api/data/locale/en-US.ini
-          tar -C dist -czf obs-now-playing-api-linux-x86_64.tar.gz obs-now-playing-api
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Package plugin archive and installers
+        run: |
+          mkdir -p staging/obs-now-playing-api/data/locale dist
+          cp target/release/libobs_now_playing_api.so staging/obs-now-playing-api/obs-now-playing-api.so
+          cp data/locale/en-US.ini staging/obs-now-playing-api/data/locale/en-US.ini
+          tar -C staging -czf dist/obs-now-playing-api-linux-x86_64.tar.gz obs-now-playing-api
+
+          bash installer/linux/build-installer.sh \
+            target/release/libobs_now_playing_api.so \
+            data \
+            dist/obs-now-playing-api-linux-x86_64-installer.sh
+
+          dist/obs-now-playing-api-linux-x86_64-installer.sh --portable /tmp/obs-portable-test --yes
+          test -f /tmp/obs-portable-test/obs-now-playing-api/obs-now-playing-api.so
+          test -f /tmp/obs-portable-test/obs-now-playing-api/data/locale/en-US.ini
+          dist/obs-now-playing-api-linux-x86_64-installer.sh --portable /tmp/obs-portable-test --uninstall --yes
+          test ! -e /tmp/obs-portable-test/obs-now-playing-api
+          rm -rf /tmp/obs-portable-test
+
+          bash installer/linux/build-deb.sh \
+            target/release/libobs_now_playing_api.so \
+            data \
+            "${{ steps.version.outputs.version }}" \
+            dist/obs-now-playing-api-linux-x86_64.deb
+          dpkg-deb --info dist/obs-now-playing-api-linux-x86_64.deb
+          dpkg-deb --contents dist/obs-now-playing-api-linux-x86_64.deb
 
       - uses: actions/upload-artifact@v4
         with:
           name: obs-now-playing-api-linux-x86_64
-          path: obs-now-playing-api-linux-x86_64.tar.gz
+          path: |
+            dist/obs-now-playing-api-linux-x86_64.tar.gz
+            dist/obs-now-playing-api-linux-x86_64-installer.sh
+            dist/obs-now-playing-api-linux-x86_64.deb
 
   build-windows:
     name: Build Windows (x64)
@@ -93,18 +125,51 @@ jobs:
       - name: Build release cdylib
         run: cargo build --release
 
-      - name: Package plugin archive
+      - name: Determine release version
+        id: version
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/obs-now-playing-api/data/locale | Out-Null
-          Copy-Item target/release/obs_now_playing_api.dll dist/obs-now-playing-api/obs-now-playing-api.dll
-          Copy-Item data/locale/en-US.ini dist/obs-now-playing-api/data/locale/en-US.ini
-          Compress-Archive -Path dist/obs-now-playing-api -DestinationPath obs-now-playing-api-windows-x64.zip -Force
+          $ref = "${{ github.ref_name }}"
+          if ($ref -match '^v(.+)$') {
+            $ver = $Matches[1]
+          } else {
+            $cargoLine = Get-Content Cargo.toml | Where-Object { $_ -match '^version\s*=\s*"([^"]+)"' } | Select-Object -First 1
+            $ver = if ($cargoLine -match '"([^"]+)"') { $Matches[1] } else { "0.2.0" }
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Package plugin archive and Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging/obs-now-playing-api/data/locale, dist | Out-Null
+          Copy-Item target/release/obs_now_playing_api.dll staging/obs-now-playing-api/obs-now-playing-api.dll
+          Copy-Item data/locale/en-US.ini staging/obs-now-playing-api/data/locale/en-US.ini
+          Compress-Archive -Path staging/obs-now-playing-api -DestinationPath dist/obs-now-playing-api-windows-x64.zip -Force
+
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $fallbackIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $fallbackIscc) {
+              $iscc = $fallbackIscc
+            }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup 6 ISCC.exe not found on PATH or at C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+
+          $srcDir = (Resolve-Path "staging/obs-now-playing-api").Path
+          $outDir = (Resolve-Path "dist").Path
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DSourceDir=$srcDir" "/DOutputDir=$outDir" "installer/windows/obs-now-playing-api.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
           name: obs-now-playing-api-windows-x64
-          path: obs-now-playing-api-windows-x64.zip
+          path: |
+            dist/obs-now-playing-api-windows-x64.zip
+            dist/obs-now-playing-api-windows-x64-installer.exe
 
   build-macos:
     name: Build macOS (Universal)
@@ -144,11 +209,11 @@ jobs:
             target/x86_64-apple-darwin/release/libobs_now_playing_api.dylib \
             -output dist/obs-now-playing-api.plugin/Contents/MacOS/obs-now-playing-api
 
-      - name: Create Info.plist and bundle resources
+      - name: Create Info.plist, bundle resources, and macOS installer
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
-            VERSION="0.1.1"
+            VERSION=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
           fi
           cat > dist/obs-now-playing-api.plugin/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -172,12 +237,23 @@ jobs:
           EOF
           cp data/locale/en-US.ini dist/obs-now-playing-api.plugin/Contents/Resources/locale/en-US.ini
           codesign --force --deep --sign - dist/obs-now-playing-api.plugin
-          tar -C dist -czf obs-now-playing-api-macos-universal.tar.gz obs-now-playing-api.plugin
+          tar -C dist -czf dist/obs-now-playing-api-macos-universal.tar.gz obs-now-playing-api.plugin
+
+          bash installer/macos/build-pkg.sh \
+            dist/obs-now-playing-api.plugin \
+            "$VERSION" \
+            dist/obs-now-playing-api-macos-universal.pkg
+          xar -tf dist/obs-now-playing-api-macos-universal.pkg
+          pkgutil --expand-full dist/obs-now-playing-api-macos-universal.pkg /tmp/pkg-inspect
+          find /tmp/pkg-inspect -maxdepth 5
+          rm -rf /tmp/pkg-inspect
 
       - uses: actions/upload-artifact@v4
         with:
           name: obs-now-playing-api-macos-universal
-          path: obs-now-playing-api-macos-universal.tar.gz
+          path: |
+            dist/obs-now-playing-api-macos-universal.tar.gz
+            dist/obs-now-playing-api-macos-universal.pkg
 
   publish-release:
     name: Publish GitHub Release
@@ -192,7 +268,22 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum \
+            obs-now-playing-api-linux-x86_64.tar.gz \
+            obs-now-playing-api-linux-x86_64-installer.sh \
+            obs-now-playing-api-linux-x86_64.deb \
+            obs-now-playing-api-windows-x64.zip \
+            obs-now-playing-api-windows-x64-installer.exe \
+            obs-now-playing-api-macos-universal.tar.gz \
+            obs-now-playing-api-macos-universal.pkg \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
