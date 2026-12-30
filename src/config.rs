@@ -17,6 +17,7 @@ pub struct Config {
     pub port: u16,
     pub interval: f64,
     pub ignored_players: Vec<String>,
+    pub allowed_players: Vec<String>,
     pub ignore_browsers: bool,
     pub prefer_dedicated_players: bool,
 }
@@ -28,6 +29,7 @@ impl Default for Config {
             port: DEFAULT_PORT,
             interval: DEFAULT_INTERVAL_SECS,
             ignored_players: Vec::new(),
+            allowed_players: Vec::new(),
             ignore_browsers: false,
             prefer_dedicated_players: true,
         }
@@ -110,6 +112,12 @@ impl Config {
         }
         self.ignored_players = self
             .ignored_players
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.allowed_players = self
+            .allowed_players
             .iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -211,6 +219,7 @@ mod tests {
         assert_eq!(cfg.port, 8080);
         assert!((cfg.interval - 1.0).abs() < f64::EPSILON);
         assert!(cfg.ignored_players.is_empty());
+        assert!(cfg.allowed_players.is_empty());
         assert!(!cfg.ignore_browsers);
         assert!(cfg.prefer_dedicated_players);
         assert_eq!(cfg.update_interval_ms(), 1000);
@@ -243,6 +252,7 @@ prefer_dedicated_players = false
         assert_eq!(cfg.port, 9090);
         assert!((cfg.interval - 1.0).abs() < f64::EPSILON);
         assert_eq!(cfg.ignored_players, vec!["firefox", "Chromium"]);
+        assert!(cfg.allowed_players.is_empty());
         assert!(cfg.ignore_browsers);
         assert!(!cfg.prefer_dedicated_players);
     }
@@ -285,6 +295,7 @@ prefer_dedicated_players = false
             port: 9123,
             interval: 0.5,
             ignored_players: vec!["vlc".to_string(), "mpv".to_string()],
+            allowed_players: vec!["spotify".to_string(), "cider".to_string()],
             ignore_browsers: true,
             prefer_dedicated_players: false,
         };
@@ -292,6 +303,46 @@ prefer_dedicated_players = false
         cfg.save_to_path(&path).unwrap();
         let reloaded = Config::load_from_path(&path);
         assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn allowed_players_sanitizes_whitespace_and_empty_entries() {
+        let mut cfg = Config {
+            allowed_players: vec![
+                "  spotify ".to_string(),
+                "".to_string(),
+                "   ".to_string(),
+                "firefox".to_string(),
+            ],
+            ..Config::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.allowed_players, vec!["spotify", "firefox"]);
+    }
+
+    #[test]
+    fn v01_toml_without_allowed_players_loads_cleanly() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(
+            file,
+            r#"
+host = "0.0.0.0"
+port = 8081
+interval = 0.5
+ignored_players = ["mpv"]
+ignore_browsers = true
+prefer_dedicated_players = false
+"#
+        )
+        .unwrap();
+
+        let cfg = Config::load_from_path(file.path());
+        assert_eq!(cfg.host, "0.0.0.0");
+        assert_eq!(cfg.port, 8081);
+        assert!(cfg.allowed_players.is_empty());
+        assert_eq!(cfg.ignored_players, vec!["mpv"]);
+        assert!(cfg.ignore_browsers);
+        assert!(!cfg.prefer_dedicated_players);
     }
 
     #[test]
