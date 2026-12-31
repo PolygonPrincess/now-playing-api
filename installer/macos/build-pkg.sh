@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  echo "Usage: $0 <path-to-obs-now-playing-api.plugin> <version> <output.pkg>" >&2
+  echo "Usage: $0 <path-to-now-playing-api.plugin> <version> <output.pkg>" >&2
   exit 1
 fi
 
@@ -25,17 +25,17 @@ PKG_ROOT="$WORK_DIR/pkg_root"
 RESOURCES_DIR="$WORK_DIR/resources"
 mkdir -p "$PKG_ROOT" "$RESOURCES_DIR" "$(dirname "$OUTPUT_PKG")"
 
-cp -R "$PLUGIN_BUNDLE" "$PKG_ROOT/obs-now-playing-api.plugin"
+cp -R "$PLUGIN_BUNDLE" "$PKG_ROOT/now-playing-api.plugin"
 cp "$REPO_ROOT/LICENSE" "$RESOURCES_DIR/LICENSE"
 
 sed "s/__VERSION__/${VERSION}/g" "$SCRIPT_DIR/distribution.xml" > "$WORK_DIR/distribution.xml"
 
 pkgbuild \
   --root "$PKG_ROOT" \
-  --identifier "com.polygonprincess.obs-now-playing-api.pkg" \
+  --identifier "com.polygonprincess.now-playing-api.pkg" \
   --version "$VERSION" \
   --install-location "/Library/Application Support/obs-studio/plugins" \
-  "$WORK_DIR/obs-now-playing-api-component.pkg"
+  "$WORK_DIR/now-playing-api-component.pkg"
 
 productbuild \
   --distribution "$WORK_DIR/distribution.xml" \

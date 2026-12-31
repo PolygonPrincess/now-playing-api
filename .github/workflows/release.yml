@@ -62,8 +62,8 @@ jobs:
 
       - name: Verify exported OBS symbols and glibc baseline
         run: |
-          objdump -T "target/release/libobs_now_playing_api.so" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV | tail -n 5 || true
-          SYMS=$(nm -D target/release/libobs_now_playing_api.so)
+          objdump -T "target/release/libnow_playing_api.so" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV | tail -n 5 || true
+          SYMS=$(nm -D target/release/libnow_playing_api.so)
           echo "$SYMS" | grep obs_module
           for sym in obs_module_load obs_module_unload obs_module_ver obs_module_set_pointer obs_current_module obs_module_name obs_module_description obs_module_author; do
             echo "$SYMS" | grep -q " $sym\$" || { echo "Missing exported symbol: $sym"; exit 1; }
@@ -80,38 +80,38 @@ jobs:
 
       - name: Package plugin archive and installers
         run: |
-          mkdir -p staging/obs-now-playing-api/data/locale dist
-          cp target/release/libobs_now_playing_api.so staging/obs-now-playing-api/obs-now-playing-api.so
-          cp data/locale/en-US.ini staging/obs-now-playing-api/data/locale/en-US.ini
-          tar -C staging -czf dist/obs-now-playing-api-linux-x86_64.tar.gz obs-now-playing-api
+          mkdir -p staging/now-playing-api/data/locale dist
+          cp target/release/libnow_playing_api.so staging/now-playing-api/now-playing-api.so
+          cp data/locale/en-US.ini staging/now-playing-api/data/locale/en-US.ini
+          tar -C staging -czf dist/now-playing-api-linux-x86_64.tar.gz now-playing-api
 
           bash installer/linux/build-installer.sh \
-            target/release/libobs_now_playing_api.so \
+            target/release/libnow_playing_api.so \
             data \
-            dist/obs-now-playing-api-linux-x86_64-installer.sh
+            dist/now-playing-api-linux-x86_64-installer.sh
 
-          dist/obs-now-playing-api-linux-x86_64-installer.sh --portable /tmp/obs-portable-test --yes
-          test -f /tmp/obs-portable-test/obs-now-playing-api/obs-now-playing-api.so
-          test -f /tmp/obs-portable-test/obs-now-playing-api/data/locale/en-US.ini
-          dist/obs-now-playing-api-linux-x86_64-installer.sh --portable /tmp/obs-portable-test --uninstall --yes
-          test ! -e /tmp/obs-portable-test/obs-now-playing-api
+          dist/now-playing-api-linux-x86_64-installer.sh --portable /tmp/obs-portable-test --yes
+          test -f /tmp/obs-portable-test/now-playing-api/now-playing-api.so
+          test -f /tmp/obs-portable-test/now-playing-api/data/locale/en-US.ini
+          dist/now-playing-api-linux-x86_64-installer.sh --portable /tmp/obs-portable-test --uninstall --yes
+          test ! -e /tmp/obs-portable-test/now-playing-api
           rm -rf /tmp/obs-portable-test
 
           bash installer/linux/build-deb.sh \
-            target/release/libobs_now_playing_api.so \
+            target/release/libnow_playing_api.so \
             data \
             "${{ steps.version.outputs.version }}" \
-            dist/obs-now-playing-api-linux-x86_64.deb
-          dpkg-deb --info dist/obs-now-playing-api-linux-x86_64.deb
-          dpkg-deb --contents dist/obs-now-playing-api-linux-x86_64.deb
+            dist/now-playing-api-linux-x86_64.deb
+          dpkg-deb --info dist/now-playing-api-linux-x86_64.deb
+          dpkg-deb --contents dist/now-playing-api-linux-x86_64.deb
 
       - uses: actions/upload-artifact@v4
         with:
-          name: obs-now-playing-api-linux-x86_64
+          name: now-playing-api-linux-x86_64
           path: |
-            dist/obs-now-playing-api-linux-x86_64.tar.gz
-            dist/obs-now-playing-api-linux-x86_64-installer.sh
-            dist/obs-now-playing-api-linux-x86_64.deb
+            dist/now-playing-api-linux-x86_64.tar.gz
+            dist/now-playing-api-linux-x86_64-installer.sh
+            dist/now-playing-api-linux-x86_64.deb
 
   build-windows:
     name: Build Windows (x64)
@@ -154,17 +154,17 @@ jobs:
             $ver = $Matches[1]
           } else {
             $cargoLine = Get-Content Cargo.toml | Where-Object { $_ -match '^version\s*=\s*"([^"]+)"' } | Select-Object -First 1
-            $ver = if ($cargoLine -match '"([^"]+)"') { $Matches[1] } else { "0.2.2" }
+            $ver = if ($cargoLine -match '"([^"]+)"') { $Matches[1] } else { "0.2.3" }
           }
           "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Package plugin archive and Windows installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path staging/obs-now-playing-api/data/locale, dist | Out-Null
-          Copy-Item target/release/obs_now_playing_api.dll staging/obs-now-playing-api/obs-now-playing-api.dll
-          Copy-Item data/locale/en-US.ini staging/obs-now-playing-api/data/locale/en-US.ini
-          Compress-Archive -Path staging/obs-now-playing-api -DestinationPath dist/obs-now-playing-api-windows-x64.zip -Force
+          New-Item -ItemType Directory -Force -Path staging/now-playing-api/data/locale, dist | Out-Null
+          Copy-Item target/release/now_playing_api.dll staging/now-playing-api/now-playing-api.dll
+          Copy-Item data/locale/en-US.ini staging/now-playing-api/data/locale/en-US.ini
+          Compress-Archive -Path staging/now-playing-api -DestinationPath dist/now-playing-api-windows-x64.zip -Force
 
           $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc) {
@@ -177,22 +177,22 @@ jobs:
             throw "Inno Setup 6 ISCC.exe not found on PATH or at C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
 
-          $srcDir = (Resolve-Path "staging/obs-now-playing-api").Path
+          $srcDir = (Resolve-Path "staging/now-playing-api").Path
           $outDir = (Resolve-Path "dist").Path
-          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DPluginSourceDir=$srcDir" "/DOutputDir=$outDir" "installer/windows/obs-now-playing-api.iss"
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DPluginSourceDir=$srcDir" "/DOutputDir=$outDir" "installer/windows/now-playing-api.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "ISCC.exe failed with exit code $LASTEXITCODE"
           }
-          if (-not (Test-Path "dist/obs-now-playing-api-windows-x64-installer.exe")) {
-            throw "Expected Windows installer dist/obs-now-playing-api-windows-x64-installer.exe was not created"
+          if (-not (Test-Path "dist/now-playing-api-windows-x64-installer.exe")) {
+            throw "Expected Windows installer dist/now-playing-api-windows-x64-installer.exe was not created"
           }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: obs-now-playing-api-windows-x64
+          name: now-playing-api-windows-x64
           path: |
-            dist/obs-now-playing-api-windows-x64.zip
-            dist/obs-now-playing-api-windows-x64-installer.exe
+            dist/now-playing-api-windows-x64.zip
+            dist/now-playing-api-windows-x64-installer.exe
 
   build-macos:
     name: Build macOS (Universal)
@@ -226,12 +226,12 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
-          mkdir -p dist/obs-now-playing-api.plugin/Contents/MacOS
-          mkdir -p dist/obs-now-playing-api.plugin/Contents/Resources/locale
+          mkdir -p dist/now-playing-api.plugin/Contents/MacOS
+          mkdir -p dist/now-playing-api.plugin/Contents/Resources/locale
           lipo -create \
-            target/aarch64-apple-darwin/release/libobs_now_playing_api.dylib \
-            target/x86_64-apple-darwin/release/libobs_now_playing_api.dylib \
-            -output dist/obs-now-playing-api.plugin/Contents/MacOS/obs-now-playing-api
+            target/aarch64-apple-darwin/release/libnow_playing_api.dylib \
+            target/x86_64-apple-darwin/release/libnow_playing_api.dylib \
+            -output dist/now-playing-api.plugin/Contents/MacOS/now-playing-api
 
       - name: Create Info.plist, bundle resources, and macOS installer
         run: |
@@ -239,17 +239,17 @@ jobs:
           if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
             VERSION=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
           fi
-          cat > dist/obs-now-playing-api.plugin/Contents/Info.plist <<EOF
+          cat > dist/now-playing-api.plugin/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
             <key>CFBundleExecutable</key>
-            <string>obs-now-playing-api</string>
+            <string>now-playing-api</string>
             <key>CFBundleIdentifier</key>
-            <string>com.obsproject.obs-now-playing-api</string>
+            <string>com.polygonprincess.now-playing-api</string>
             <key>CFBundleName</key>
-            <string>obs-now-playing-api</string>
+            <string>now-playing-api</string>
             <key>CFBundlePackageType</key>
             <string>BNDL</string>
             <key>CFBundleShortVersionString</key>
@@ -259,25 +259,25 @@ jobs:
           </dict>
           </plist>
           EOF
-          cp data/locale/en-US.ini dist/obs-now-playing-api.plugin/Contents/Resources/locale/en-US.ini
-          codesign --force --deep --sign - dist/obs-now-playing-api.plugin
-          tar -C dist -czf dist/obs-now-playing-api-macos-universal.tar.gz obs-now-playing-api.plugin
+          cp data/locale/en-US.ini dist/now-playing-api.plugin/Contents/Resources/locale/en-US.ini
+          codesign --force --deep --sign - dist/now-playing-api.plugin
+          tar -C dist -czf dist/now-playing-api-macos-universal.tar.gz now-playing-api.plugin
 
           bash installer/macos/build-pkg.sh \
-            dist/obs-now-playing-api.plugin \
+            dist/now-playing-api.plugin \
             "$VERSION" \
-            dist/obs-now-playing-api-macos-universal.pkg
-          xar -tf dist/obs-now-playing-api-macos-universal.pkg
-          pkgutil --expand-full dist/obs-now-playing-api-macos-universal.pkg /tmp/pkg-inspect
+            dist/now-playing-api-macos-universal.pkg
+          xar -tf dist/now-playing-api-macos-universal.pkg
+          pkgutil --expand-full dist/now-playing-api-macos-universal.pkg /tmp/pkg-inspect
           find /tmp/pkg-inspect -maxdepth 5
           rm -rf /tmp/pkg-inspect
 
       - uses: actions/upload-artifact@v4
         with:
-          name: obs-now-playing-api-macos-universal
+          name: now-playing-api-macos-universal
           path: |
-            dist/obs-now-playing-api-macos-universal.tar.gz
-            dist/obs-now-playing-api-macos-universal.pkg
+            dist/now-playing-api-macos-universal.tar.gz
+            dist/now-playing-api-macos-universal.pkg
 
   publish-release:
     name: Publish GitHub Release
@@ -297,7 +297,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: obs-now-playing-api-*
+          pattern: now-playing-api-*
           path: dist
           merge-multiple: true
 
@@ -314,7 +314,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.platforms }}" = "windows" ]; then
             cat <<'EOF' >> "$GITHUB_OUTPUT"
           body<<EONOTE
-          > **Windows-only installer hotfix** for `obs-now-playing-api` (fixes the default OBS Studio 33.0+ Windows install path `C:\ProgramData\obs-studio\plugins\obs-now-playing-api`).
+          > **Windows-only installer hotfix** for `now-playing-api` (fixes the default OBS Studio 33.0+ Windows install path `C:\ProgramData\obs-studio\plugins\now-playing-api`).
           > Linux and macOS users should continue using [v0.2.0](https://github.com/${{ github.repository }}/releases/tag/v0.2.0).
 
           EONOTE

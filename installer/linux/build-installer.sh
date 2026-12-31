@@ -29,14 +29,14 @@ fi
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-STAGE_DIR="$WORK_DIR/stage/obs-now-playing-api"
+STAGE_DIR="$WORK_DIR/stage/now-playing-api"
 mkdir -p "$STAGE_DIR/data" "$(dirname "$OUTPUT_SH")"
 
-cp "$SO_PATH" "$STAGE_DIR/obs-now-playing-api.so"
-chmod 755 "$STAGE_DIR/obs-now-playing-api.so"
+cp "$SO_PATH" "$STAGE_DIR/now-playing-api.so"
+chmod 755 "$STAGE_DIR/now-playing-api.so"
 cp -R "$DATA_DIR"/. "$STAGE_DIR/data/"
 
-tar -C "$WORK_DIR/stage" -czf "$WORK_DIR/payload.tar.gz" obs-now-playing-api
+tar -C "$WORK_DIR/stage" -czf "$WORK_DIR/payload.tar.gz" now-playing-api
 
 cat "$STUB_PATH" "$WORK_DIR/payload.tar.gz" > "$OUTPUT_SH"
 chmod 755 "$OUTPUT_SH"

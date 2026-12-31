@@ -39,7 +39,7 @@ impl Default for Config {
 impl Config {
     /// Returns the OBS plugin config path. When running inside OBS Studio, uses
     /// `obs_module_get_config_path` (which respects Windows Portable Mode and
-    /// Flatpak sandboxes), falling back to `<config_dir>/obs-studio/plugin_config/obs-now-playing-api/config.toml`.
+    /// Flatpak sandboxes), falling back to `<config_dir>/obs-studio/plugin_config/now-playing-api/config.toml`.
     pub fn config_path() -> Option<PathBuf> {
         if let Some(path) = crate::obs_ffi::obs_module_config_path(b"config.toml\0") {
             return Some(path);
@@ -47,7 +47,7 @@ impl Config {
         dirs::config_dir().map(|dir| {
             dir.join("obs-studio")
                 .join("plugin_config")
-                .join("obs-now-playing-api")
+                .join("now-playing-api")
                 .join("config.toml")
         })
     }

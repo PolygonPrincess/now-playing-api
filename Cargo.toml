@@ -1,14 +1,14 @@
 [package]
-name = "obs-now-playing-api"
-version = "0.2.2"
+name = "now-playing-api"
+version = "0.2.3"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Cross-platform, player-agnostic native Rust OBS Studio plugin exposing current track metadata and album art over HTTP"
-repository = "https://github.com/PolygonPrincess/obs-now-playing-api"
+repository = "https://github.com/PolygonPrincess/now-playing-api"
 readme = "README.md"
 
 [lib]
-name = "obs_now_playing_api"
+name = "now_playing_api"
 crate-type = ["cdylib"]
 
 [dependencies]

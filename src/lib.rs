@@ -25,7 +25,7 @@ include!(concat!(env!("OUT_DIR"), "/obs_ver.rs"));
 const MODULE_NAME: &[u8] = b"Now Playing API\0";
 const MODULE_DESCRIPTION: &[u8] =
     b"Cross-platform, player-agnostic HTTP API exposing current track metadata and album art.\0";
-const MODULE_AUTHOR: &[u8] = b"obs-now-playing-api contributors\0";
+const MODULE_AUTHOR: &[u8] = b"now-playing-api contributors\0";
 
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const REFRESH_WAIT_TIMEOUT: Duration = Duration::from_millis(300);
@@ -158,7 +158,7 @@ where
 
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("obs_now_playing_api=info"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("now_playing_api=info"));
 
     if let Some(blog_fn) = unsafe { obs_ffi::resolve_blog() } {
         let _ = tracing_subscriber::registry()
@@ -320,7 +320,7 @@ pub(crate) async fn run_http_listener_loop(
         }
         set_server_status(&server_status, ServerStatus::Listening(bound_addr.clone()));
         notify_status_gen(&status_gen);
-        tracing::info!(address = %bound_addr, "obs-now-playing-api HTTP server listening");
+        tracing::info!(address = %bound_addr, "now-playing-api HTTP server listening");
 
         let listener_cancel = cancel.child_token();
         let router = build_router(state.with_shutdown(listener_cancel.clone()));
@@ -496,7 +496,7 @@ fn start_plugin() -> bool {
     let monitor_state = state.clone();
     let monitor_cancel = cancel.clone();
     let monitor_thread = match thread::Builder::new()
-        .name("obs-now-playing-monitor".to_string())
+        .name("now-playing-monitor".to_string())
         .spawn(move || {
             run_monitor_loop(
                 monitor_cfg,
@@ -521,7 +521,7 @@ fn start_plugin() -> bool {
     let http_status_gen = status_gen.clone();
     let http_cancel = cancel.clone();
     let http_thread = match thread::Builder::new()
-        .name("obs-now-playing-http".to_string())
+        .name("now-playing-http".to_string())
         .spawn(move || {
             run_http_server(
                 http_host,

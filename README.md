@@ -1,4 +1,4 @@
-# obs-now-playing-api
+# Now Playing API
 
 A native Rust plugin for **OBS Studio 33.0+** that shows your currently playing music in OBS with zero external scripts, no Python, and no player-specific setup. Works automatically with Spotify, Apple Music, web browsers (YouTube, Twitch, SoundCloud), VLC, Strawberry, Cider, and any player supported by Windows SMTC, macOS Music/Spotify, or Linux MPRIS2.
 
@@ -12,16 +12,16 @@ A native Rust plugin for **OBS Studio 33.0+** that shows your currently playing 
 
 | OS | Recommended Installer | Notes |
 | --- | --- | --- |
-| **Windows** | `obs-now-playing-api-windows-x64-installer.exe` | Installs to `C:\ProgramData\obs-studio\plugins\obs-now-playing-api` (requires admin). |
-| **macOS** | `obs-now-playing-api-macos-universal.pkg` | Installs to `~/Library/Application Support/obs-studio/plugins/` (no root needed). |
-| **Linux (Any / Flatpak)** | `obs-now-playing-api-linux-x86_64-installer.sh` | Run `chmod +x ... && ./obs-now-playing-api-linux-x86_64-installer.sh` (auto-detects native & Flatpak OBS; supports `--uninstall`). |
-| **Debian / Ubuntu** | `obs-now-playing-api-linux-x86_64.deb` | Run `sudo apt install ./obs-now-playing-api-linux-x86_64.deb`. |
+| **Windows** | `now-playing-api-windows-x64-installer.exe` | Installs to `C:\ProgramData\obs-studio\plugins\now-playing-api` (requires admin). |
+| **macOS** | `now-playing-api-macos-universal.pkg` | Installs to `~/Library/Application Support/obs-studio/plugins/` (no root needed). |
+| **Linux (Any / Flatpak)** | `now-playing-api-linux-x86_64-installer.sh` | Run `chmod +x ... && ./now-playing-api-linux-x86_64-installer.sh` (auto-detects native & Flatpak OBS; supports `--uninstall`). |
+| **Debian / Ubuntu** | `now-playing-api-linux-x86_64.deb` | Run `sudo apt install ./now-playing-api-linux-x86_64.deb`. |
 
-> **Unsigned installers:** Windows SmartScreen may show a prompt (**More info → Run anyway**). On macOS, right-click the `.pkg` → **Open** (or allow it in **System Settings → Privacy & Security**).
+> **Unsigned installers:** Windows SmartScreen may show a prompt (**More info / Run anyway**). On macOS, right-click the `.pkg` / **Open** (or allow it in **System Settings / Privacy & Security**).
 
 ### 2. Add the Overlay in OBS Studio
 
-1. Open **Tools → Now Playing API Settings** in OBS Studio.
+1. Open **Tools / Now Playing API Settings** in OBS Studio.
 2. Click **Add / Update Browser Source in Current Scene**.
    - This automatically creates **"Now Playing Overlay"** (`420×136`) in your active scene.
    - If you change the **HTTP host** or **HTTP port** later, click **Add / Update Browser Source in Current Scene** again to update the existing source URL in place.
@@ -50,22 +50,22 @@ Examples:
 
 ## Settings
 
-Open **Tools → Now Playing API Settings** to see detected players and adjust behavior. Every change saves to `config.toml` and applies **immediately without restarting OBS**, including changing **HTTP host** or **HTTP port**.
+Open **Tools / Now Playing API Settings** to see detected players and adjust behavior. Every change saves to `config.toml` and applies **immediately without restarting OBS**, including changing **HTTP host** or **HTTP port**.
 
 - **Allowed players / pin players**: Only allow matching players (empty = allow all). Pinning a browser here overrides **Ignore web browsers**.
 - **Ignored players**: Substrings to always exclude (e.g., `vlc`, `mpv`).
 - **Ignore web browsers**: Excludes browsers while keeping Electron desktop music apps (Spotify, Cider).
 - **Prefer dedicated music players**: Ranks dedicated music apps above browsers when both are playing.
 
-**Filter order:** `ignored_players` → `allowed_players` → `ignore_browsers` → `prefer_dedicated_players`.
+**Filter order:** `ignored_players` / `allowed_players` / `ignore_browsers` / `prefer_dedicated_players`.
 
 <details>
 <summary>Manual <code>config.toml</code> paths &amp; example</summary>
 
-- **Windows:** `%APPDATA%\obs-studio\plugin_config\obs-now-playing-api\config.toml` (Portable Mode uses the portable OBS config folder automatically)
-- **macOS:** `~/Library/Application Support/obs-studio/plugin_config/obs-now-playing-api/config.toml`
-- **Linux (Native):** `~/.config/obs-studio/plugin_config/obs-now-playing-api/config.toml`
-- **Linux (Flatpak):** `~/.var/app/com.obsproject.Studio/config/obs-studio/plugin_config/obs-now-playing-api/config.toml`
+- **Windows:** `%APPDATA%\obs-studio\plugin_config\now-playing-api\config.toml` (Portable Mode uses the portable OBS config folder automatically)
+- **macOS:** `~/Library/Application Support/obs-studio/plugin_config/now-playing-api/config.toml`
+- **Linux (Native):** `~/.config/obs-studio/plugin_config/now-playing-api/config.toml`
+- **Linux (Flatpak):** `~/.var/app/com.obsproject.Studio/config/obs-studio/plugin_config/now-playing-api/config.toml`
 
 ```toml
 host = "127.0.0.1"
@@ -86,21 +86,21 @@ prefer_dedicated_players = true
 <details>
 <summary>Portable &amp; Manual Installs (<code>.zip</code> / <code>.tar.gz</code>)</summary>
 
-Extract the flat OBS 33.0+ archive (`obs-now-playing-api/` containing the plugin binary + `data/locale/en-US.ini`) into your plugins directory:
+Extract the flat OBS 33.0+ archive (`now-playing-api/` containing the plugin binary + `data/locale/en-US.ini`) into your plugins directory:
 
-- **Windows (`obs-now-playing-api-windows-x64.zip`):**
-  - Standard: `C:\ProgramData\obs-studio\plugins\obs-now-playing-api\`
-  - Portable: `<portable-root>\plugins\obs-now-playing-api\` (or point the `.exe` installer to `<portable-root>\plugins`)
-- **macOS (`obs-now-playing-api-macos-universal.tar.gz`):**
-  - Extract `obs-now-playing-api.plugin` to `~/Library/Application Support/obs-studio/plugins/`
+- **Windows (`now-playing-api-windows-x64.zip`):**
+  - Standard: `C:\ProgramData\obs-studio\plugins\now-playing-api\`
+  - Portable: `<portable-root>\plugins\now-playing-api\` (or point the `.exe` installer to `<portable-root>\plugins`)
+- **macOS (`now-playing-api-macos-universal.tar.gz`):**
+  - Extract `now-playing-api.plugin` to `~/Library/Application Support/obs-studio/plugins/`
   - Clear quarantine after extracting:
     ```bash
-    xattr -cr ~/Library/Application\ Support/obs-studio/plugins/obs-now-playing-api.plugin
+    xattr -cr ~/Library/Application\ Support/obs-studio/plugins/now-playing-api.plugin
     ```
-- **Linux (`obs-now-playing-api-linux-x86_64.tar.gz`):**
+- **Linux (`now-playing-api-linux-x86_64.tar.gz`):**
   - Native user-local: `~/.local/share/obs-studio/plugins/`
   - Flatpak: `~/.var/app/com.obsproject.Studio/data/obs-studio/plugins/`
-  - System-wide: `${LIBDIR}/obs-modules/plugins/obs-now-playing-api.so` and `/usr/share/obs/obs-modules/plugins/obs-now-playing-api/`
+  - System-wide: `${LIBDIR}/obs-modules/plugins/now-playing-api.so` and `/usr/share/obs/obs-modules/plugins/now-playing-api/`
 
 </details>
 
@@ -171,8 +171,8 @@ LIBOBS_API_VER=33.0.0 cargo build --release
 
 ## Troubleshooting
 
-- **Overlay cannot connect / port conflict / D-Bus issues:** Check **Help → Log Files** in OBS Studio and the status line at the top of **Tools → Now Playing API Settings** for bind errors (e.g. port `8080` already in use) or D-Bus warnings.
-- **macOS Music / Spotify not detected:** Grant OBS Studio **Automation** permission for **Music** and/or **Spotify** in **System Settings → Privacy & Security → Automation**.
+- **Overlay cannot connect / port conflict / D-Bus issues:** Check **Help / Log Files** in OBS Studio and the status line at the top of **Tools / Now Playing API Settings** for bind errors (e.g. port `8080` already in use) or D-Bus warnings.
+- **macOS Music / Spotify not detected:** Grant OBS Studio **Automation** permission for **Music** and/or **Spotify** in **System Settings / Privacy & Security / Automation**.
 
 ---
 

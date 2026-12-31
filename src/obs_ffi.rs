@@ -55,7 +55,7 @@ pub(crate) unsafe fn resolve_blog() -> Option<ObsBlogFn> {
 /// Logs a message to OBS's native `blog()` using `"%s"` so arbitrary `%`
 /// characters in metadata or error strings can never trigger format-string UB.
 pub(crate) fn write_blog(blog_fn: ObsBlogFn, level: c_int, message: &str) {
-    let sanitized = format!("[obs-now-playing-api] {}", message.replace('\0', ""));
+    let sanitized = format!("[now-playing-api] {}", message.replace('\0', ""));
     let c_msg = CString::new(sanitized).unwrap_or_else(|_| CString::new("").unwrap());
     unsafe {
         blog_fn(level, b"%s\0".as_ptr() as *const c_char, c_msg.as_ptr());

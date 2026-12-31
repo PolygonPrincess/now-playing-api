@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-PLUGIN_NAME="obs-now-playing-api"
+PLUGIN_NAME="now-playing-api"
 XDG_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 XDG_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 
@@ -17,7 +17,7 @@ ASSUME_YES=0
 
 usage() {
   cat <<EOF
-obs-now-playing-api Linux Installer (OBS Studio 33.0+)
+now-playing-api Linux Installer (OBS Studio 33.0+)
 
 Usage: $0 [OPTIONS]
 

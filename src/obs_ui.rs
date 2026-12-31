@@ -19,7 +19,7 @@ const OBS_TEXT_INFO_WARNING: u32 = 1;
 const OBS_TEXT_INFO_ERROR: u32 = 2;
 const OBS_EDITABLE_LIST_TYPE_STRINGS: u32 = 0;
 
-const SOURCE_ID: &[u8] = b"obs_now_playing_api_settings\0";
+const SOURCE_ID: &[u8] = b"now_playing_api_settings\0";
 const SOURCE_NAME: &[u8] = b"Now Playing API Settings\0";
 const MENU_ITEM_NAME: &[u8] = b"Now Playing API Settings\0";
 
@@ -994,7 +994,7 @@ unsafe extern "C" fn source_update(data: *mut c_void, settings: *mut c_void) {
         if let Err(err) = new_cfg.save() {
             tracing::warn!(error = %err, "Failed to save config.toml from OBS Settings UI");
         } else {
-            tracing::info!("Saved obs-now-playing-api settings to config.toml");
+            tracing::info!("Saved now-playing-api settings to config.toml");
         }
 
         let current_bind = ctx
@@ -1099,7 +1099,7 @@ unsafe fn seed_obs_data_from_config(api: &ObsApi, cfg: &Config) -> *mut c_void {
     data
 }
 
-/// Registers the hidden private settings source and adds `Tools → Now Playing API Settings`.
+/// Registers the hidden private settings source and adds `Tools / Now Playing API Settings`.
 /// Returns `None` if OBS frontend/core symbols are unavailable (e.g. unit tests).
 pub fn init(ctx: Arc<UiSharedContext>) -> Option<ObsUiHandle> {
     let api = unsafe { ObsApi::load()? };
